@@ -8,7 +8,7 @@ It is built for personal use: cars, trucks, motorcycles, trailers, mowers, gener
   <a href="https://archuser.org/fuelmath.apk">
     <img src="readme-assets/badge_obtainium.png" alt="Get it on Obtainium" width="188" height="56" valign="middle">
   </a>
-  <a href="https://archuser.org/fuelmath.apk">
+  <a href="https://github.com/firebadnofire/FuelMath/releases">
     <img src="readme-assets/badge-apk.png" alt="Download APK" width="145" height="56" valign="middle">
   </a>
 </p>
