@@ -4,7 +4,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.UUID
 
-const val CURRENT_SCHEMA_VERSION = 6
+const val CURRENT_SCHEMA_VERSION = 7
 
 enum class DistanceUnit(val storageValue: String, val displayLabel: String) {
     MILES("mi", "mi"),
@@ -286,6 +286,7 @@ data class Vehicle(
     val recommendedFrontTirePsi: Double? = null,
     val recommendedRearTirePsi: Double? = null,
     val stationSuggestions: List<String> = emptyList(),
+    val maintenanceNoteSuggestions: List<String> = emptyList(),
     val distanceUnit: DistanceUnit,
     val volumeUnit: VolumeUnit,
     val energyUnit: EnergyUnit = EnergyUnit.KILOWATT_HOURS,

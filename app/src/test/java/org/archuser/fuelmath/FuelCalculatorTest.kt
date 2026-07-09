@@ -489,6 +489,35 @@ class FuelCalculatorTest {
     }
 
     @Test
+    fun jsonRoundTripPreservesMaintenanceNoteSuggestions() {
+        val asset = vehicle.copy(maintenanceNoteSuggestions = listOf("5w-30", "Synthetic Blend"))
+        val roundTripData = FuelMathData(vehicles = listOf(asset))
+
+        val decoded = FuelJsonCodec.decode(FuelJsonCodec.encode(roundTripData))
+
+        assertEquals(asset.maintenanceNoteSuggestions, decoded.vehicles.single().maintenanceNoteSuggestions)
+    }
+
+    @Test
+    fun jsonBackfillsMissingMaintenanceNoteSuggestionsFromServiceHistory() {
+        val oldJson = FuelJsonCodec.encode(
+            FuelMathData(
+                vehicles = listOf(vehicle),
+                maintenanceItems = listOf(maintenanceItem()),
+                maintenanceServiceLogs = listOf(
+                    serviceLog("note-a", notes = "5w-30"),
+                    serviceLog("note-b", dateTime = LocalDateTime.of(2026, 1, 6, 8, 30), notes = "5W-30"),
+                    serviceLog("note-c", dateTime = LocalDateTime.of(2026, 1, 7, 8, 30), notes = "Synthetic Blend"),
+                ),
+            ),
+        ).replace("\"maintenanceNoteSuggestions\":[],", "")
+
+        val decoded = FuelJsonCodec.decode(oldJson)
+
+        assertEquals(listOf("5w-30", "Synthetic Blend"), decoded.vehicles.single().maintenanceNoteSuggestions)
+    }
+
+    @Test
     fun jsonRoundTripPreservesEquipmentHoursAndMeterLogs() {
         val generator = vehicle.copy(
             id = "generator-1",

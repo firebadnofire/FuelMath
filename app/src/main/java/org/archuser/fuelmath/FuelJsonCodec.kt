@@ -51,6 +51,10 @@ object FuelJsonCodec {
                 appendJsonString(station)
             }
             appendComma()
+            appendArrayField("maintenanceNoteSuggestions", normalizedMaintenanceNoteSuggestions(vehicle.maintenanceNoteSuggestions)) { note ->
+                appendJsonString(note)
+            }
+            appendComma()
             appendField("distanceUnit", vehicle.distanceUnit.storageValue)
             appendComma()
             appendField("volumeUnit", vehicle.volumeUnit.storageValue)
@@ -208,6 +212,7 @@ object FuelJsonCodec {
             3 -> decodeSchemaV3(root)
             4 -> decodeSchemaV4(root)
             5 -> decodeSchemaV6(root)
+            6 -> decodeSchemaV6(root)
             CURRENT_SCHEMA_VERSION -> decodeSchemaV6(root)
             else -> throw IllegalArgumentException("Unsupported backup schema version: $schemaVersion")
         }
@@ -221,10 +226,12 @@ object FuelJsonCodec {
         )
 
         val stationSuggestionsByVehicleId = mutableMapOf<String, List<String>?>()
+        val maintenanceNoteSuggestionsByVehicleId = mutableMapOf<String, List<String>?>()
         val rawVehicles = root.requiredList("vehicles").map { value ->
             val item = value.asObject("vehicle")
             val vehicleId = item.requiredString("id")
             stationSuggestionsByVehicleId[vehicleId] = parseStationSuggestions(item)
+            maintenanceNoteSuggestionsByVehicleId[vehicleId] = parseMaintenanceNoteSuggestions(item)
             val fuelType = parseFuelType(item)
             val assetCategory = AssetCategory.fromStorage(item.optionalString("assetCategory") ?: AssetCategory.VEHICLE.storageValue)
             val assetType = AssetType.fromStorage(
@@ -251,6 +258,7 @@ object FuelJsonCodec {
                 recommendedFrontTirePsi = item.optionalNumber("recommendedFrontTirePsi"),
                 recommendedRearTirePsi = item.optionalNumber("recommendedRearTirePsi"),
                 stationSuggestions = stationSuggestionsByVehicleId.getValue(vehicleId).orEmpty(),
+                maintenanceNoteSuggestions = maintenanceNoteSuggestionsByVehicleId.getValue(vehicleId).orEmpty(),
                 distanceUnit = DistanceUnit.fromStorage(item.requiredString("distanceUnit")),
                 volumeUnit = VolumeUnit.fromStorage(item.requiredString("volumeUnit")),
                 energyUnit = EnergyUnit.fromStorage(item.optionalString("energyUnit") ?: EnergyUnit.KILOWATT_HOURS.storageValue),
@@ -261,7 +269,28 @@ object FuelJsonCodec {
         }
 
         val fuelEntries = parseFuelEntries(root)
-        val vehicles = rawVehicles.withBackfilledStationSuggestions(fuelEntries, stationSuggestionsByVehicleId)
+        val maintenanceServiceLogs = root.optionalList("maintenanceServiceLogs").orEmpty().map { value ->
+            val item = value.asObject("maintenance service log")
+            val dateTime = LocalDateTime.parse(item.requiredString("dateTime"))
+            val createdAt = item.optionalString("createdAt")?.let(LocalDateTime::parse) ?: dateTime
+            MaintenanceServiceLog(
+                id = item.requiredString("id"),
+                vehicleId = item.requiredString("vehicleId"),
+                maintenanceItemId = item.requiredString("maintenanceItemId"),
+                dateTime = dateTime,
+                odometer = item.requiredNumber("odometer"),
+                hours = item.optionalNumber("hours"),
+                cost = item.requiredNumber("cost"),
+                notes = item.optionalString("notes").orEmpty(),
+                receiptPath = item.optionalString("receiptPath"),
+                clientGeneratedId = item.optionalString("clientGeneratedId") ?: item.requiredString("id"),
+                createdAt = createdAt,
+                updatedAt = item.optionalString("updatedAt")?.let(LocalDateTime::parse) ?: createdAt,
+            )
+        }
+        val vehicles = rawVehicles
+            .withBackfilledStationSuggestions(fuelEntries, stationSuggestionsByVehicleId)
+            .withBackfilledMaintenanceNoteSuggestions(maintenanceServiceLogs, maintenanceNoteSuggestionsByVehicleId)
         val meterLogs = parseMeterLogs(root)
         val categories = normalizedCategories(
             root.optionalList("maintenanceCategories").orEmpty().map { value ->
@@ -290,26 +319,6 @@ object FuelJsonCodec {
                     item.optionalString("importance") ?: MaintenanceImportance.MEDIUM.storageValue,
                 ),
                 active = item.optionalBoolean("active") ?: true,
-                createdAt = createdAt,
-                updatedAt = item.optionalString("updatedAt")?.let(LocalDateTime::parse) ?: createdAt,
-            )
-        }
-
-        val maintenanceServiceLogs = root.optionalList("maintenanceServiceLogs").orEmpty().map { value ->
-            val item = value.asObject("maintenance service log")
-            val dateTime = LocalDateTime.parse(item.requiredString("dateTime"))
-            val createdAt = item.optionalString("createdAt")?.let(LocalDateTime::parse) ?: dateTime
-            MaintenanceServiceLog(
-                id = item.requiredString("id"),
-                vehicleId = item.requiredString("vehicleId"),
-                maintenanceItemId = item.requiredString("maintenanceItemId"),
-                dateTime = dateTime,
-                odometer = item.requiredNumber("odometer"),
-                hours = item.optionalNumber("hours"),
-                cost = item.requiredNumber("cost"),
-                notes = item.optionalString("notes").orEmpty(),
-                receiptPath = item.optionalString("receiptPath"),
-                clientGeneratedId = item.optionalString("clientGeneratedId") ?: item.requiredString("id"),
                 createdAt = createdAt,
                 updatedAt = item.optionalString("updatedAt")?.let(LocalDateTime::parse) ?: createdAt,
             )
@@ -349,10 +358,12 @@ object FuelJsonCodec {
         )
 
         val stationSuggestionsByVehicleId = mutableMapOf<String, List<String>?>()
+        val maintenanceNoteSuggestionsByVehicleId = mutableMapOf<String, List<String>?>()
         val rawVehicles = root.requiredList("vehicles").map { value ->
             val item = value.asObject("vehicle")
             val vehicleId = item.requiredString("id")
             stationSuggestionsByVehicleId[vehicleId] = parseStationSuggestions(item)
+            maintenanceNoteSuggestionsByVehicleId[vehicleId] = parseMaintenanceNoteSuggestions(item)
             val fuelType = parseFuelType(item)
             val assetCategory = AssetCategory.fromStorage(item.optionalString("assetCategory") ?: AssetCategory.VEHICLE.storageValue)
             val assetType = AssetType.fromStorage(
@@ -378,6 +389,7 @@ object FuelJsonCodec {
                 recommendedFrontTirePsi = item.optionalNumber("recommendedFrontTirePsi"),
                 recommendedRearTirePsi = item.optionalNumber("recommendedRearTirePsi"),
                 stationSuggestions = stationSuggestionsByVehicleId.getValue(vehicleId).orEmpty(),
+                maintenanceNoteSuggestions = maintenanceNoteSuggestionsByVehicleId.getValue(vehicleId).orEmpty(),
                 distanceUnit = DistanceUnit.fromStorage(item.requiredString("distanceUnit")),
                 volumeUnit = VolumeUnit.fromStorage(item.requiredString("volumeUnit")),
                 energyUnit = EnergyUnit.fromStorage(item.optionalString("energyUnit") ?: EnergyUnit.KILOWATT_HOURS.storageValue),
@@ -386,7 +398,24 @@ object FuelJsonCodec {
         }
 
         val fuelEntries = parseFuelEntries(root)
-        val vehicles = rawVehicles.withBackfilledStationSuggestions(fuelEntries, stationSuggestionsByVehicleId)
+        val decodedLogs = root.optionalList("maintenanceServiceLogs").orEmpty().map { value ->
+            val item = value.asObject("maintenance service log")
+            MaintenanceServiceLog(
+                id = item.requiredString("id"),
+                vehicleId = item.requiredString("vehicleId"),
+                maintenanceItemId = item.requiredString("maintenanceItemId"),
+                dateTime = LocalDateTime.parse(item.requiredString("dateTime")),
+                odometer = item.requiredNumber("odometer"),
+                hours = item.optionalNumber("hours"),
+                cost = item.requiredNumber("cost"),
+                notes = item.optionalString("notes").orEmpty(),
+                receiptPath = item.optionalString("receiptPath"),
+                clientGeneratedId = item.optionalString("clientGeneratedId") ?: item.requiredString("id"),
+            )
+        }
+        val vehicles = rawVehicles
+            .withBackfilledStationSuggestions(fuelEntries, stationSuggestionsByVehicleId)
+            .withBackfilledMaintenanceNoteSuggestions(decodedLogs, maintenanceNoteSuggestionsByVehicleId)
         val categories = normalizedCategories(
             root.optionalList("maintenanceCategories").orEmpty().map { value ->
                 val item = value.asObject("maintenance category")
@@ -426,21 +455,6 @@ object FuelJsonCodec {
             )
         }
 
-        val decodedLogs = root.optionalList("maintenanceServiceLogs").orEmpty().map { value ->
-            val item = value.asObject("maintenance service log")
-            MaintenanceServiceLog(
-                id = item.requiredString("id"),
-                vehicleId = item.requiredString("vehicleId"),
-                maintenanceItemId = item.requiredString("maintenanceItemId"),
-                dateTime = LocalDateTime.parse(item.requiredString("dateTime")),
-                odometer = item.requiredNumber("odometer"),
-                hours = item.optionalNumber("hours"),
-                cost = item.requiredNumber("cost"),
-                notes = item.optionalString("notes").orEmpty(),
-                receiptPath = item.optionalString("receiptPath"),
-                clientGeneratedId = item.optionalString("clientGeneratedId") ?: item.requiredString("id"),
-            )
-        }
         val synthesizedLogs = synthesizeLegacyBaselineLogs(decodedLogs, legacyBaselines)
 
         val data = FuelMathData(
@@ -521,6 +535,7 @@ object FuelJsonCodec {
                 ?: 0.0
             vehicle.copy(currentMileage = maxOf(0.0, latestFuel, latestMaintenance))
         }.withBackfilledStationSuggestions(fuelEntries, emptyMap())
+            .withBackfilledMaintenanceNoteSuggestions(migratedLogs, emptyMap())
 
         val data = FuelMathData(
             schemaVersion = CURRENT_SCHEMA_VERSION,
@@ -585,6 +600,11 @@ object FuelJsonCodec {
             normalizedStationSuggestions(values.mapNotNull { it as? String })
         }
 
+    private fun parseMaintenanceNoteSuggestions(item: Map<String, Any?>): List<String>? =
+        item.optionalList("maintenanceNoteSuggestions")?.let { values ->
+            normalizedMaintenanceNoteSuggestions(values.mapNotNull { it as? String })
+        }
+
     private fun List<Vehicle>.withBackfilledStationSuggestions(
         fuelEntries: List<FuelEntry>,
         stationSuggestionsByVehicleId: Map<String, List<String>?>,
@@ -601,6 +621,27 @@ object FuelJsonCodec {
                 .toList()
             vehicle.copy(
                 stationSuggestions = normalizedStationSuggestions(vehicle.stationSuggestions + historicalStations),
+            )
+        }
+
+    private fun List<Vehicle>.withBackfilledMaintenanceNoteSuggestions(
+        serviceLogs: List<MaintenanceServiceLog>,
+        maintenanceNoteSuggestionsByVehicleId: Map<String, List<String>?>,
+    ): List<Vehicle> =
+        map { vehicle ->
+            val explicitSuggestions = maintenanceNoteSuggestionsByVehicleId[vehicle.id]
+            if (explicitSuggestions != null) {
+                return@map vehicle.copy(
+                    maintenanceNoteSuggestions = normalizedMaintenanceNoteSuggestions(explicitSuggestions),
+                )
+            }
+            val historicalNotes = serviceLogs
+                .asSequence()
+                .filter { it.vehicleId == vehicle.id }
+                .map { it.notes }
+                .toList()
+            vehicle.copy(
+                maintenanceNoteSuggestions = normalizedMaintenanceNoteSuggestions(vehicle.maintenanceNoteSuggestions + historicalNotes),
             )
         }
 
@@ -647,6 +688,9 @@ object FuelJsonCodec {
         }
         require(data.vehicles.all { it.stationSuggestions == normalizedStationSuggestions(it.stationSuggestions) }) {
             "Vehicle station suggestions must be unique and non-blank"
+        }
+        require(data.vehicles.all { it.maintenanceNoteSuggestions == normalizedMaintenanceNoteSuggestions(it.maintenanceNoteSuggestions) }) {
+            "Vehicle maintenance note suggestions must be unique and non-blank"
         }
         require(data.maintenanceCategories.all { it.id.isNotBlank() && it.name.isNotBlank() }) {
             "Maintenance category id and name are required"
@@ -732,6 +776,15 @@ object FuelJsonCodec {
             if (trimmed.isNotBlank()) byName.putIfAbsent(trimmed.lowercase(), trimmed)
         }
         return byName.values.toList()
+    }
+
+    private fun normalizedMaintenanceNoteSuggestions(notes: List<String>): List<String> {
+        val byValue = LinkedHashMap<String, String>()
+        notes.forEach { note ->
+            val trimmed = note.trim()
+            if (trimmed.isNotBlank()) byValue.putIfAbsent(trimmed.lowercase(), trimmed)
+        }
+        return byValue.values.toList()
     }
 
     private fun parseFuelType(item: Map<String, Any?>): FuelType {

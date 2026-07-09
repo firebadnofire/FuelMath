@@ -265,6 +265,17 @@ class MainActivity : AppCompatActivity() {
                     root.addView(buildServiceLogCard(vehicle, log))
                 }
         }
+
+        root.addSectionHeader("Meter History")
+        val meterLogs = FuelCalculator.meterLogsForVehicle(data.meterLogs, vehicle.id)
+        if (meterLogs.isEmpty()) {
+            root.addText("No meter updates yet.", 16f, Typeface.NORMAL, R.color.text_secondary)
+        } else {
+            meterLogs.sortedWith(compareByDescending<MeterLog> { it.dateTime }.thenByDescending { it.mileage ?: 0.0 })
+                .forEach { log ->
+                    root.addView(buildMeterLogCard(vehicle, log))
+                }
+        }
     }
 
     private fun addMaintenanceStateList(
@@ -510,7 +521,10 @@ class MainActivity : AppCompatActivity() {
             content.addText("Total: ${currencyFormatter.format(entry.totalCost)}")
             if (AssetRules.supportsMileage(vehicle)) content.addText("Distance since previous: ${formatDistance(vehicle, distance)}")
             content.addText(fullEntryText(entry), colorRes = R.color.text_secondary)
-            content.addActions("Delete" to { confirmDeleteFuelEntry(vehicle, entry) })
+            content.addActions(
+                "Edit" to { showAddFuelEntryDialog(vehicle, entry.entryType, entry) },
+                "Delete" to { confirmDeleteFuelEntry(vehicle, entry) },
+            )
             addView(content)
         }
 
@@ -524,6 +538,25 @@ class MainActivity : AppCompatActivity() {
             if (AssetRules.supportsHours(vehicle)) content.addText("Hours: ${formatHours(log.hours)}")
             content.addText("Cost: ${currencyFormatter.format(log.cost)}")
             if (log.notes.isNotBlank()) content.addText(log.notes, colorRes = R.color.text_secondary)
+            content.addActions(
+                "Edit" to { showLogServiceDialog(vehicle, existingLog = log) },
+                "Delete" to { confirmDeleteMaintenanceServiceLog(vehicle, log) },
+            )
+            addView(content)
+        }
+
+    private fun buildMeterLogCard(vehicle: Vehicle, log: MeterLog): View =
+        buildCard().apply {
+            val content = cardContent()
+            content.addText(log.dateTime.format(dateTimeFormatter), 17f, Typeface.BOLD)
+            if (AssetRules.supportsMileage(vehicle)) content.addText("Mileage: ${formatDistance(vehicle, log.mileage)}")
+            if (AssetRules.supportsHours(vehicle)) content.addText("Hours: ${formatHours(log.hours)}")
+            content.addText("Source: ${formatMeterLogSource(log.source)}")
+            if (log.notes.isNotBlank()) content.addText(log.notes, colorRes = R.color.text_secondary)
+            content.addActions(
+                "Edit" to { showMeterUpdateDialog(vehicle, log) },
+                "Delete" to { confirmDeleteMeterLog(vehicle, log) },
+            )
             addView(content)
         }
 
@@ -793,7 +826,11 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun showAddFuelEntryDialog(vehicle: Vehicle, entryType: EnergyEntryType = EnergyEntryType.FUEL) {
+    private fun showAddFuelEntryDialog(
+        vehicle: Vehicle,
+        entryType: EnergyEntryType = EnergyEntryType.FUEL,
+        existing: FuelEntry? = null,
+    ) {
         if (entryType == EnergyEntryType.FUEL && !AssetRules.usesFuelLogs(vehicle)) {
             showToast("Fuel logs are not available for this asset's fuel or energy type.")
             return
@@ -802,39 +839,42 @@ class MainActivity : AppCompatActivity() {
             showToast("Charging logs are not available for this asset's fuel or energy type.")
             return
         }
-        val now = LocalDateTime.now()
+        val seed = existing?.dateTime ?: LocalDateTime.now()
         val dateInput = createInput("Date", InputType.TYPE_CLASS_DATETIME).apply {
-            setText(now.toLocalDate().format(inputDateFormatter))
+            setText(seed.toLocalDate().format(inputDateFormatter))
         }
         val timeInput = createInput("Time", InputType.TYPE_CLASS_DATETIME).apply {
-            setText(now.toLocalTime().withSecond(0).withNano(0).format(inputTimeFormatter))
+            setText(seed.toLocalTime().withSecond(0).withNano(0).format(inputTimeFormatter))
         }
         val odometerInput = createInput("Odometer", decimalInputType()).apply {
-            setText(formatPlainNumber(FuelCalculator.buildVehicleSummary(vehicle, data).currentMileage))
+            setText(formatPlainNumber(existing?.odometer ?: FuelCalculator.buildVehicleSummary(vehicle, data).currentMileage))
         }
         val hoursInput = createInput("Hours", decimalInputType()).apply {
-            setText(FuelCalculator.buildVehicleSummary(vehicle, data).currentHours?.let(::formatPlainNumber).orEmpty())
+            setText((existing?.hours ?: FuelCalculator.buildVehicleSummary(vehicle, data).currentHours)?.let(::formatPlainNumber).orEmpty())
         }
-        val fuelInput = createInput(entryAmountLabel(entryType), decimalInputType())
-        val priceInput = createInput("Price per ${FuelCalculator.entryUnitLabel(vehicle, entryType)}", decimalInputType())
+        val fuelInput = createInput(entryAmountLabel(entryType), decimalInputType()).apply {
+            setText(existing?.fuelAmount?.let(::formatPlainNumber).orEmpty())
+        }
+        val priceInput = createInput("Price per ${FuelCalculator.entryUnitLabel(vehicle, entryType)}", decimalInputType()).apply {
+            setText(existing?.pricePerUnit?.let(::formatPlainNumber).orEmpty())
+        }
         val locationLabel = if (entryType == EnergyEntryType.CHARGING) "Location" else "Station"
-        val locationInput = createInput(locationLabel, InputType.TYPE_CLASS_TEXT)
+        val locationInput = createInput(locationLabel, InputType.TYPE_CLASS_TEXT).apply {
+            setText(existing?.station.orEmpty())
+        }
         var stationSuggestions = vehicle.stationSuggestions
-        installStationSuggestionDropdown(
-            input = locationInput,
-            vehicleId = vehicle.id,
-            suggestions = { stationSuggestions },
-            onSuggestionsChanged = { stationSuggestions = it },
-        )
+        installStationSuggestionDropdown(input = locationInput, vehicleId = vehicle.id, suggestions = { stationSuggestions }, onSuggestionsChanged = { stationSuggestions = it })
         val oilMixInput = createInput("Oil mix ratio", InputType.TYPE_CLASS_TEXT).apply {
             hint = "50:1"
+            setText(existing?.oilMixRatio.orEmpty())
         }
         val notesInput = createInput("Notes", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
             minLines = 2
+            setText(existing?.notes.orEmpty())
         }
         val fullTankSwitch = SwitchMaterial(this).apply {
             text = if (entryType == EnergyEntryType.CHARGING) "Full charge" else "Full tank"
-            isChecked = true
+            isChecked = existing?.isFullTank ?: true
             setTextColor(color(R.color.text_primary))
         }
         val odometerLayout = labeledView("Odometer (${FuelCalculator.distanceUnitLabel(vehicle)})", odometerInput)
@@ -858,7 +898,14 @@ class MainActivity : AppCompatActivity() {
         oilMixLayout.visibility = if (entryType == EnergyEntryType.FUEL && vehicle.fuelType == FuelType.MIXED_GAS) View.VISIBLE else View.GONE
 
         val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(if (entryType == EnergyEntryType.CHARGING) "Add Charging" else "Add Fuel")
+            .setTitle(
+                when {
+                    existing != null && entryType == EnergyEntryType.CHARGING -> "Edit Charging"
+                    existing != null -> "Edit Fuel"
+                    entryType == EnergyEntryType.CHARGING -> "Add Charging"
+                    else -> "Add Fuel"
+                },
+            )
             .setView(scrollDialogView(form))
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null)
@@ -886,28 +933,53 @@ class MainActivity : AppCompatActivity() {
                 val pricePerUnit = parseNonNegativeDouble(priceInput, "Price per unit") ?: return@setOnClickListener
                 val station = locationInput.text.toString().trim()
 
-                val entry = FuelEntry(
-                    id = UUID.randomUUID().toString(),
-                    vehicleId = vehicle.id,
-                    dateTime = dateTime,
-                    odometer = odometer,
-                    hours = hours,
-                    fuelAmount = fuelAmount,
-                    pricePerUnit = pricePerUnit,
-                    isFullTank = fullTankSwitch.isChecked,
-                    entryType = entryType,
-                    station = station,
-                    oilMixRatio = if (entryType == EnergyEntryType.FUEL && vehicle.fuelType == FuelType.MIXED_GAS) oilMixInput.text.toString().trim() else "",
-                    notes = notesInput.text.toString().trim(),
-                )
+                val entry = if (existing != null) {
+                    existing.copy(
+                        dateTime = dateTime,
+                        odometer = odometer,
+                        hours = hours,
+                        fuelAmount = fuelAmount,
+                        pricePerUnit = pricePerUnit,
+                        isFullTank = fullTankSwitch.isChecked,
+                        station = station,
+                        oilMixRatio = if (entryType == EnergyEntryType.FUEL && vehicle.fuelType == FuelType.MIXED_GAS) oilMixInput.text.toString().trim() else "",
+                        notes = notesInput.text.toString().trim(),
+                        updatedAt = LocalDateTime.now(),
+                    )
+                } else {
+                    FuelEntry(
+                        id = UUID.randomUUID().toString(),
+                        vehicleId = vehicle.id,
+                        dateTime = dateTime,
+                        odometer = odometer,
+                        hours = hours,
+                        fuelAmount = fuelAmount,
+                        pricePerUnit = pricePerUnit,
+                        isFullTank = fullTankSwitch.isChecked,
+                        entryType = entryType,
+                        station = station,
+                        oilMixRatio = if (entryType == EnergyEntryType.FUEL && vehicle.fuelType == FuelType.MIXED_GAS) oilMixInput.text.toString().trim() else "",
+                        notes = notesInput.text.toString().trim(),
+                    )
+                }
                 val updated = data.copy(
                     vehicles = data.vehicles
                         .updateVehicleMileage(vehicle.id, odometer)
                         .updateVehicleHours(vehicle.id, hours)
                         .rememberStationSuggestion(vehicle.id, station),
-                    fuelEntries = data.fuelEntries + entry,
+                    fuelEntries = if (existing != null) {
+                        data.fuelEntries.map { if (it.id == existing.id) entry else it }
+                    } else {
+                        data.fuelEntries + entry
+                    },
                 )
-                if (persistData(updated, if (entryType == EnergyEntryType.CHARGING) "Charging entry saved." else "Fuel entry saved.")) {
+                val message = when {
+                    existing != null && entryType == EnergyEntryType.CHARGING -> "Charging entry updated."
+                    existing != null -> "Fuel entry updated."
+                    entryType == EnergyEntryType.CHARGING -> "Charging entry saved."
+                    else -> "Fuel entry saved."
+                }
+                if (persistData(updated, message)) {
                     dialog.dismiss()
                     renderVehicleDetail(vehicle.id)
                 }
@@ -1002,7 +1074,11 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun showLogServiceDialog(vehicle: Vehicle, preselectedItem: MaintenanceItem? = null) {
+    private fun showLogServiceDialog(
+        vehicle: Vehicle,
+        preselectedItem: MaintenanceItem? = null,
+        existingLog: MaintenanceServiceLog? = null,
+    ) {
         val items = data.maintenanceItems
             .filter { it.vehicleId == vehicle.id }
             .sortedBy { it.name.lowercase() }
@@ -1011,27 +1087,41 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val now = LocalDateTime.now()
-        val selectedIndex = preselectedItem?.let { selected ->
+        val seed = existingLog?.dateTime ?: LocalDateTime.now()
+        val selectedIndex = existingLog?.let { existing ->
+            items.indexOfFirst { it.id == existing.maintenanceItemId }.takeIf { it >= 0 }
+        } ?: preselectedItem?.let { selected ->
             items.indexOfFirst { it.id == selected.id }.takeIf { it >= 0 }
         } ?: 0
         val itemSpinner = createSpinner(items.map { it.name }, selectedIndex)
         val dateInput = createInput("Date", InputType.TYPE_CLASS_DATETIME).apply {
-            setText(now.toLocalDate().format(inputDateFormatter))
+            setText(seed.toLocalDate().format(inputDateFormatter))
         }
         val timeInput = createInput("Time", InputType.TYPE_CLASS_DATETIME).apply {
-            setText(now.toLocalTime().withSecond(0).withNano(0).format(inputTimeFormatter))
+            setText(seed.toLocalTime().withSecond(0).withNano(0).format(inputTimeFormatter))
         }
         val odometerInput = createInput("Odometer", decimalInputType()).apply {
-            setText(formatPlainNumber(FuelCalculator.buildVehicleSummary(vehicle, data).currentMileage))
+            setText(formatPlainNumber(existingLog?.odometer ?: FuelCalculator.buildVehicleSummary(vehicle, data).currentMileage))
         }
         val hoursInput = createInput("Hours", decimalInputType()).apply {
-            setText(FuelCalculator.buildVehicleSummary(vehicle, data).currentHours?.let(::formatPlainNumber).orEmpty())
+            setText((existingLog?.hours ?: FuelCalculator.buildVehicleSummary(vehicle, data).currentHours)?.let(::formatPlainNumber).orEmpty())
         }
-        val costInput = createInput("Cost", decimalInputType()).apply { setText("0") }
+        val costInput = createInput("Cost", decimalInputType()).apply {
+            setText(existingLog?.cost?.let(::formatPlainNumber) ?: "0")
+        }
         val notesInput = createInput("Notes", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
             minLines = 2
+            setText(existingLog?.notes.orEmpty())
         }
+        var noteSuggestions = vehicle.maintenanceNoteSuggestions
+        installSuggestionDropdown(
+            input = notesInput,
+            suggestions = { noteSuggestions },
+            onSuggestionsChanged = { noteSuggestions = it },
+            onRemoveSuggestion = { suggestion, onRemoved ->
+                confirmRemoveMaintenanceNoteSuggestion(vehicle.id, suggestion, onRemoved)
+            },
+        )
         val odometerLayout = labeledView("Odometer (${FuelCalculator.distanceUnitLabel(vehicle)})", odometerInput)
         val hoursLayout = labeledView("Hours (${FuelCalculator.hourUnitLabel()})", hoursInput)
         odometerLayout.visibility = if (AssetRules.supportsMileage(vehicle)) View.VISIBLE else View.GONE
@@ -1048,7 +1138,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("Log Maintenance")
+            .setTitle(if (existingLog != null) "Edit Maintenance Log" else "Log Maintenance")
             .setView(scrollDialogView(form))
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null)
@@ -1074,23 +1164,41 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
                 val cost = parseNonNegativeDouble(costInput, "Cost") ?: return@setOnClickListener
-                val log = MaintenanceServiceLog(
-                    id = UUID.randomUUID().toString(),
-                    vehicleId = vehicle.id,
-                    maintenanceItemId = item.id,
-                    dateTime = dateTime,
-                    odometer = odometer,
-                    hours = hours,
-                    cost = cost,
-                    notes = notesInput.text.toString().trim(),
-                )
+                val notes = notesInput.text.toString().trim()
+                val log = if (existingLog != null) {
+                    existingLog.copy(
+                        maintenanceItemId = item.id,
+                        dateTime = dateTime,
+                        odometer = odometer,
+                        hours = hours,
+                        cost = cost,
+                        notes = notes,
+                        updatedAt = LocalDateTime.now(),
+                    )
+                } else {
+                    MaintenanceServiceLog(
+                        id = UUID.randomUUID().toString(),
+                        vehicleId = vehicle.id,
+                        maintenanceItemId = item.id,
+                        dateTime = dateTime,
+                        odometer = odometer,
+                        hours = hours,
+                        cost = cost,
+                        notes = notes,
+                    )
+                }
                 val updated = data.copy(
                     vehicles = data.vehicles
                         .updateVehicleMileage(vehicle.id, odometer)
-                        .updateVehicleHours(vehicle.id, hours),
-                    maintenanceServiceLogs = data.maintenanceServiceLogs + log,
+                        .updateVehicleHours(vehicle.id, hours)
+                        .rememberMaintenanceNoteSuggestion(vehicle.id, notes),
+                    maintenanceServiceLogs = if (existingLog != null) {
+                        data.maintenanceServiceLogs.map { if (it.id == existingLog.id) log else it }
+                    } else {
+                        data.maintenanceServiceLogs + log
+                    },
                 )
-                if (persistData(updated, "Maintenance logged.")) {
+                if (persistData(updated, if (existingLog != null) "Maintenance log updated." else "Maintenance logged.")) {
                     dialog.dismiss()
                     renderVehicleDetail(vehicle.id)
                 }
@@ -1099,28 +1207,35 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun showMeterUpdateDialog(vehicle: Vehicle) {
+    private fun showMeterUpdateDialog(vehicle: Vehicle, existingLog: MeterLog? = null) {
         if (!AssetRules.supportsMileage(vehicle) && !AssetRules.supportsHours(vehicle)) {
             showToast("Meter updates are not available for this asset.")
             return
         }
 
         val summary = FuelCalculator.buildVehicleSummary(vehicle, data)
-        val now = LocalDateTime.now()
+        val seed = existingLog?.dateTime ?: LocalDateTime.now()
         val dateInput = createInput("Date", InputType.TYPE_CLASS_DATETIME).apply {
-            setText(now.toLocalDate().format(inputDateFormatter))
+            setText(seed.toLocalDate().format(inputDateFormatter))
         }
         val timeInput = createInput("Time", InputType.TYPE_CLASS_DATETIME).apply {
-            setText(now.toLocalTime().withSecond(0).withNano(0).format(inputTimeFormatter))
+            setText(seed.toLocalTime().withSecond(0).withNano(0).format(inputTimeFormatter))
         }
         val mileageInput = createInput("Mileage", decimalInputType()).apply {
-            setText(if (AssetRules.supportsMileage(vehicle)) formatPlainNumber(summary.currentMileage) else "")
+            setText(
+                when {
+                    !AssetRules.supportsMileage(vehicle) -> ""
+                    existingLog?.mileage != null -> formatPlainNumber(existingLog.mileage)
+                    else -> formatPlainNumber(summary.currentMileage)
+                },
+            )
         }
         val hoursInput = createInput("Hours", decimalInputType()).apply {
-            setText(summary.currentHours?.let(::formatPlainNumber).orEmpty())
+            setText((existingLog?.hours ?: summary.currentHours)?.let(::formatPlainNumber).orEmpty())
         }
         val notesInput = createInput("Notes", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
             minLines = 2
+            setText(existingLog?.notes.orEmpty())
         }
         val mileageLayout = labeledView("Mileage (${FuelCalculator.distanceUnitLabel(vehicle)})", mileageInput)
         val hoursLayout = labeledView("Hours (${FuelCalculator.hourUnitLabel()})", hoursInput)
@@ -1136,7 +1251,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("Update Meter")
+            .setTitle(if (existingLog != null) "Edit Meter Update" else "Update Meter")
             .setView(scrollDialogView(form))
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null)
@@ -1162,22 +1277,37 @@ class MainActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
 
-                val meterLog = MeterLog(
-                    id = UUID.randomUUID().toString(),
-                    vehicleId = vehicle.id,
-                    dateTime = dateTime,
-                    mileage = mileage,
-                    hours = hours,
-                    source = if (hours != null && mileage == null) MeterLogSource.HOUR_METER else MeterLogSource.MANUAL,
-                    notes = notesInput.text.toString().trim(),
-                )
+                val meterLog = if (existingLog != null) {
+                    existingLog.copy(
+                        dateTime = dateTime,
+                        mileage = mileage,
+                        hours = hours,
+                        source = if (hours != null && mileage == null) MeterLogSource.HOUR_METER else MeterLogSource.MANUAL,
+                        notes = notesInput.text.toString().trim(),
+                        updatedAt = LocalDateTime.now(),
+                    )
+                } else {
+                    MeterLog(
+                        id = UUID.randomUUID().toString(),
+                        vehicleId = vehicle.id,
+                        dateTime = dateTime,
+                        mileage = mileage,
+                        hours = hours,
+                        source = if (hours != null && mileage == null) MeterLogSource.HOUR_METER else MeterLogSource.MANUAL,
+                        notes = notesInput.text.toString().trim(),
+                    )
+                }
                 val updated = data.copy(
                     vehicles = data.vehicles
                         .updateVehicleMileage(vehicle.id, mileage)
                         .updateVehicleHours(vehicle.id, hours),
-                    meterLogs = data.meterLogs + meterLog,
+                    meterLogs = if (existingLog != null) {
+                        data.meterLogs.map { if (it.id == existingLog.id) meterLog else it }
+                    } else {
+                        data.meterLogs + meterLog
+                    },
                 )
-                if (persistData(updated, "Meter updated.")) {
+                if (persistData(updated, if (existingLog != null) "Meter update edited." else "Meter updated.")) {
                     dialog.dismiss()
                     renderVehicleDetail(vehicle.id)
                 }
@@ -1293,11 +1423,52 @@ class MainActivity : AppCompatActivity() {
 
     private fun confirmDeleteFuelEntry(vehicle: Vehicle, entry: FuelEntry) {
         MaterialAlertDialogBuilder(this)
-            .setTitle("Delete Fuel Entry")
-            .setMessage("Delete the fuel entry from ${entry.dateTime.format(dateFormatter)}?")
+            .setTitle(if (entry.entryType == EnergyEntryType.CHARGING) "Delete Charging Entry" else "Delete Fuel Entry")
+            .setMessage(
+                "Delete the ${if (entry.entryType == EnergyEntryType.CHARGING) "charging" else "fuel"} entry from " +
+                    "${entry.dateTime.format(dateFormatter)}?",
+            )
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
-                if (persistData(data.copy(fuelEntries = data.fuelEntries.filterNot { it.id == entry.id }), "Fuel entry deleted.")) {
+                if (persistData(
+                        data.copy(fuelEntries = data.fuelEntries.filterNot { it.id == entry.id }),
+                        if (entry.entryType == EnergyEntryType.CHARGING) "Charging entry deleted." else "Fuel entry deleted.",
+                    )
+                ) {
+                    renderVehicleDetail(vehicle.id)
+                }
+            }
+            .show()
+    }
+
+    private fun confirmDeleteMaintenanceServiceLog(vehicle: Vehicle, log: MaintenanceServiceLog) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Delete Maintenance Log")
+            .setMessage("Delete the maintenance log from ${log.dateTime.format(dateFormatter)}?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                if (persistData(
+                        data.copy(maintenanceServiceLogs = data.maintenanceServiceLogs.filterNot { it.id == log.id }),
+                        "Maintenance log deleted.",
+                    )
+                ) {
+                    renderVehicleDetail(vehicle.id)
+                }
+            }
+            .show()
+    }
+
+    private fun confirmDeleteMeterLog(vehicle: Vehicle, log: MeterLog) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Delete Meter Update")
+            .setMessage("Delete the meter update from ${log.dateTime.format(dateFormatter)}?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                if (persistData(
+                        data.copy(meterLogs = data.meterLogs.filterNot { it.id == log.id }),
+                        "Meter update deleted.",
+                    )
+                ) {
                     renderVehicleDetail(vehicle.id)
                 }
             }
@@ -1754,11 +1925,11 @@ class MainActivity : AppCompatActivity() {
             imeOptions = EditorInfo.IME_ACTION_NEXT
         }
 
-    private fun installStationSuggestionDropdown(
+    private fun installSuggestionDropdown(
         input: TextInputEditText,
-        vehicleId: String,
         suggestions: () -> List<String>,
         onSuggestionsChanged: (List<String>) -> Unit,
+        onRemoveSuggestion: (String, (List<String>) -> Unit) -> Unit,
     ) {
         fun showDropdown() {
             val currentSuggestions = suggestions()
@@ -1783,11 +1954,9 @@ class MainActivity : AppCompatActivity() {
             }
             popup.show()
             popup.listView?.setOnItemLongClickListener { _, _, position, _ ->
-                val station = currentSuggestions[position]
+                val suggestion = currentSuggestions[position]
                 popup.dismiss()
-                confirmRemoveStationSuggestion(vehicleId, station) { updated ->
-                    onSuggestionsChanged(updated)
-                }
+                onRemoveSuggestion(suggestion, onSuggestionsChanged)
                 true
             }
         }
@@ -1796,6 +1965,22 @@ class MainActivity : AppCompatActivity() {
         input.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) showDropdown()
         }
+    }
+
+    private fun installStationSuggestionDropdown(
+        input: TextInputEditText,
+        vehicleId: String,
+        suggestions: () -> List<String>,
+        onSuggestionsChanged: (List<String>) -> Unit,
+    ) {
+        installSuggestionDropdown(
+            input = input,
+            suggestions = suggestions,
+            onSuggestionsChanged = onSuggestionsChanged,
+            onRemoveSuggestion = { suggestion, onRemoved ->
+                confirmRemoveStationSuggestion(vehicleId, suggestion, onRemoved)
+            },
+        )
     }
 
     private fun confirmRemoveStationSuggestion(
@@ -1822,6 +2007,36 @@ class MainActivity : AppCompatActivity() {
                     },
                 )
                 if (persistData(updated, "Station removed from dropdown.")) {
+                    onRemoved(updatedSuggestions)
+                }
+            }
+            .show()
+    }
+
+    private fun confirmRemoveMaintenanceNoteSuggestion(
+        vehicleId: String,
+        note: String,
+        onRemoved: (List<String>) -> Unit,
+    ) {
+        val vehicle = data.vehicles.firstOrNull { it.id == vehicleId } ?: return
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Remove Note")
+            .setMessage("Remove \"$note\" from ${vehicle.name}'s maintenance note dropdown? Existing log history will not be changed.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove") { _, _ ->
+                val updatedSuggestions = normalizedMaintenanceNoteSuggestions(
+                    vehicle.maintenanceNoteSuggestions.filterNot { it.equals(note, ignoreCase = true) },
+                )
+                val updated = data.copy(
+                    vehicles = data.vehicles.map {
+                        if (it.id == vehicleId) {
+                            it.copy(maintenanceNoteSuggestions = updatedSuggestions, updatedAt = LocalDateTime.now())
+                        } else {
+                            it
+                        }
+                    },
+                )
+                if (persistData(updated, "Maintenance note removed from dropdown.")) {
                     onRemoved(updatedSuggestions)
                 }
             }
@@ -2029,6 +2244,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private fun List<Vehicle>.rememberMaintenanceNoteSuggestion(vehicleId: String, note: String): List<Vehicle> =
+        map { vehicle ->
+            if (vehicle.id == vehicleId && note.isNotBlank()) {
+                vehicle.copy(
+                    maintenanceNoteSuggestions = normalizedMaintenanceNoteSuggestions(vehicle.maintenanceNoteSuggestions + note),
+                    updatedAt = LocalDateTime.now(),
+                )
+            } else {
+                vehicle
+            }
+        }
+
     private fun normalizedStationSuggestions(stations: List<String>): List<String> {
         val byName = linkedMapOf<String, String>()
         stations.forEach { station ->
@@ -2036,6 +2263,15 @@ class MainActivity : AppCompatActivity() {
             if (trimmed.isNotBlank()) byName.putIfAbsent(trimmed.lowercase(Locale.US), trimmed)
         }
         return byName.values.toList()
+    }
+
+    private fun normalizedMaintenanceNoteSuggestions(notes: List<String>): List<String> {
+        val byValue = linkedMapOf<String, String>()
+        notes.forEach { note ->
+            val trimmed = note.trim()
+            if (trimmed.isNotBlank()) byValue.putIfAbsent(trimmed.lowercase(Locale.US), trimmed)
+        }
+        return byValue.values.toList()
     }
 
     private fun vehicleDescriptor(vehicle: Vehicle): String =
@@ -2176,6 +2412,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun formatEfficiency(vehicle: Vehicle, value: Double?): String =
         value?.let { "${formatNumber(it, 2)} ${FuelCalculator.efficiencyUnitLabel(vehicle)}" } ?: "--"
+
+    private fun formatMeterLogSource(source: MeterLogSource): String =
+        source.storageValue.split('_').joinToString(" ") { part ->
+            part.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+        }
 
     private fun formatDistance(vehicle: Vehicle, value: Double?): String =
         value?.let { "${formatNumber(it, 1)} ${FuelCalculator.distanceUnitLabel(vehicle)}" } ?: "--"
