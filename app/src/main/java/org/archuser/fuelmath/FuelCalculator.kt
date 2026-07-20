@@ -562,6 +562,7 @@ object FuelCalculator {
             "interval_time_days",
             "maintenance_cost",
             "notes",
+            "gasoline_grade",
         )
 
         data.vehicles.sortedBy { it.name.lowercase() }.forEach { vehicle ->
@@ -584,6 +585,7 @@ object FuelCalculator {
                 vehicle.energyUnit.storageValue,
                 vehicle.tankCapacity.toStorageString(),
                 vehicle.batteryCapacity?.toStorageString().orEmpty(),
+                "",
                 "",
                 "",
                 "",
@@ -646,6 +648,7 @@ object FuelCalculator {
                     "",
                     "",
                     entry.notes,
+                    entry.gasolineGrade.storageValue,
                 )
             }
 
@@ -690,6 +693,7 @@ object FuelCalculator {
                     "",
                     "",
                     log.notes,
+                    "",
                 )
             }
 
@@ -735,6 +739,7 @@ object FuelCalculator {
                     item.intervalTimeDays?.toString().orEmpty(),
                     "",
                     item.notes,
+                    "",
                 )
             }
 
@@ -781,6 +786,7 @@ object FuelCalculator {
                     item?.intervalTimeDays?.toString().orEmpty(),
                     log.cost.toStorageString(),
                     log.notes,
+                    "",
                 )
             }
 

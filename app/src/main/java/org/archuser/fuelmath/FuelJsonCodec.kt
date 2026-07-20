@@ -89,6 +89,8 @@ object FuelJsonCodec {
             appendComma()
             appendField("entryType", entry.entryType.storageValue)
             appendComma()
+            appendField("gasolineGrade", entry.gasolineGrade.storageValue)
+            appendComma()
             appendField("station", entry.station)
             appendComma()
             appendField("oilMixRatio", entry.oilMixRatio)
@@ -565,6 +567,7 @@ object FuelJsonCodec {
                 pricePerUnit = item.requiredNumber("pricePerUnit"),
                 isFullTank = item.requiredBoolean("isFullTank"),
                 entryType = EnergyEntryType.fromStorage(item.optionalString("entryType") ?: EnergyEntryType.FUEL.storageValue),
+                gasolineGrade = GasolineGrade.fromStorage(item.optionalString("gasolineGrade") ?: GasolineGrade.REGULAR.storageValue),
                 station = item.optionalString("station").orEmpty(),
                 oilMixRatio = item.optionalString("oilMixRatio").orEmpty(),
                 notes = item.optionalString("notes").orEmpty(),

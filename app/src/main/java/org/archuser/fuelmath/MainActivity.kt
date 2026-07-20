@@ -519,6 +519,7 @@ class MainActivity : AppCompatActivity() {
             content.addText("${entryAmountLabel(entry.entryType)}: ${formatNumber(entry.fuelAmount, 3)} ${FuelCalculator.entryUnitLabel(vehicle, entry.entryType)}")
             content.addText("Price: ${currencyFormatter.format(entry.pricePerUnit)} per ${FuelCalculator.entryUnitLabel(vehicle, entry.entryType)}")
             content.addText("Total: ${currencyFormatter.format(entry.totalCost)}")
+            if (usesGasolineGrades(vehicle, entry.entryType)) content.addText("Gasoline grade: ${entry.gasolineGrade.displayLabel}")
             if (AssetRules.supportsMileage(vehicle)) content.addText("Distance since previous: ${formatDistance(vehicle, distance)}")
             content.addText(fullEntryText(entry), colorRes = R.color.text_secondary)
             content.addActions(
@@ -858,6 +859,11 @@ class MainActivity : AppCompatActivity() {
         val priceInput = createInput("Price per ${FuelCalculator.entryUnitLabel(vehicle, entryType)}", decimalInputType()).apply {
             setText(existing?.pricePerUnit?.let(::formatPlainNumber).orEmpty())
         }
+        val gasolineGrades = GasolineGrade.entries.toList()
+        val gasolineGradeSpinner = createSpinner(
+            gasolineGrades.map { it.displayLabel },
+            gasolineGrades.indexOf(existing?.gasolineGrade ?: GasolineGrade.REGULAR).takeIf { it >= 0 } ?: 0,
+        )
         val locationLabel = if (entryType == EnergyEntryType.CHARGING) "Location" else "Station"
         val locationInput = createInput(locationLabel, InputType.TYPE_CLASS_TEXT).apply {
             setText(existing?.station.orEmpty())
@@ -879,6 +885,7 @@ class MainActivity : AppCompatActivity() {
         }
         val odometerLayout = labeledView("Odometer (${FuelCalculator.distanceUnitLabel(vehicle)})", odometerInput)
         val hoursLayout = labeledView("Hours (${FuelCalculator.hourUnitLabel()})", hoursInput)
+        val gasolineGradeLayout = labeledView("Gasoline grade", gasolineGradeSpinner)
         val oilMixLayout = labeledView("Oil mix ratio", oilMixInput)
 
         val form = dialogForm().apply {
@@ -888,6 +895,7 @@ class MainActivity : AppCompatActivity() {
             addView(hoursLayout)
             addView(labeledView("${entryAmountLabel(entryType)} (${FuelCalculator.entryUnitLabel(vehicle, entryType)})", fuelInput))
             addView(labeledView("Price per ${FuelCalculator.entryUnitLabel(vehicle, entryType)}", priceInput))
+            addView(gasolineGradeLayout)
             addView(labeledView(locationLabel, locationInput))
             addView(oilMixLayout)
             addView(labeledView("Notes", notesInput))
@@ -895,6 +903,7 @@ class MainActivity : AppCompatActivity() {
         }
         odometerLayout.visibility = if (AssetRules.supportsMileage(vehicle)) View.VISIBLE else View.GONE
         hoursLayout.visibility = if (AssetRules.supportsHours(vehicle)) View.VISIBLE else View.GONE
+        gasolineGradeLayout.visibility = if (usesGasolineGrades(vehicle, entryType)) View.VISIBLE else View.GONE
         oilMixLayout.visibility = if (entryType == EnergyEntryType.FUEL && vehicle.fuelType == FuelType.MIXED_GAS) View.VISIBLE else View.GONE
 
         val dialog = MaterialAlertDialogBuilder(this)
@@ -931,6 +940,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 val fuelAmount = parsePositiveDouble(fuelInput, entryAmountLabel(entryType)) ?: return@setOnClickListener
                 val pricePerUnit = parseNonNegativeDouble(priceInput, "Price per unit") ?: return@setOnClickListener
+                val gasolineGrade = if (usesGasolineGrades(vehicle, entryType)) {
+                    gasolineGrades[gasolineGradeSpinner.selectedItemPosition]
+                } else {
+                    GasolineGrade.REGULAR
+                }
                 val station = locationInput.text.toString().trim()
 
                 val entry = if (existing != null) {
@@ -941,6 +955,7 @@ class MainActivity : AppCompatActivity() {
                         fuelAmount = fuelAmount,
                         pricePerUnit = pricePerUnit,
                         isFullTank = fullTankSwitch.isChecked,
+                        gasolineGrade = gasolineGrade,
                         station = station,
                         oilMixRatio = if (entryType == EnergyEntryType.FUEL && vehicle.fuelType == FuelType.MIXED_GAS) oilMixInput.text.toString().trim() else "",
                         notes = notesInput.text.toString().trim(),
@@ -957,6 +972,7 @@ class MainActivity : AppCompatActivity() {
                         pricePerUnit = pricePerUnit,
                         isFullTank = fullTankSwitch.isChecked,
                         entryType = entryType,
+                        gasolineGrade = gasolineGrade,
                         station = station,
                         oilMixRatio = if (entryType == EnergyEntryType.FUEL && vehicle.fuelType == FuelType.MIXED_GAS) oilMixInput.text.toString().trim() else "",
                         notes = notesInput.text.toString().trim(),
@@ -2331,6 +2347,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun entryAmountLabel(entryType: EnergyEntryType): String =
         if (entryType == EnergyEntryType.CHARGING) "Energy added" else "Fuel amount"
+
+    private fun usesGasolineGrades(vehicle: Vehicle, entryType: EnergyEntryType): Boolean =
+        entryType == EnergyEntryType.FUEL &&
+            vehicle.fuelType in setOf(
+                FuelType.GASOLINE,
+                FuelType.HYBRID_GASOLINE,
+                FuelType.PLUG_IN_HYBRID_GASOLINE,
+            )
 
     private fun fullEntryText(entry: FuelEntry): String =
         when (entry.entryType) {

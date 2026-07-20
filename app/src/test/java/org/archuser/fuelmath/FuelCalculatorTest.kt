@@ -422,7 +422,7 @@ class FuelCalculatorTest {
             intervalTimeDays = 180,
         )
         val roundTripData = data(
-            fuelEntries = listOf(fuelEntry("fuel-1", odometer = 1234.0)),
+            fuelEntries = listOf(fuelEntry("fuel-1", odometer = 1234.0, gasolineGrade = GasolineGrade.PREMIUM)),
             items = listOf(item),
             serviceLogs = listOf(serviceLog("maint-1", itemId = item.id, odometer = 12_000.0)),
             settings = AppSettings(dueSoonThresholdPercent = 15, maintenanceRemindersEnabled = true),
@@ -431,6 +431,21 @@ class FuelCalculatorTest {
         val decoded = FuelJsonCodec.decode(FuelJsonCodec.encode(roundTripData))
 
         assertEquals(roundTripData, decoded)
+        assertEquals(GasolineGrade.PREMIUM, decoded.fuelEntries.single().gasolineGrade)
+    }
+
+    @Test
+    fun jsonDefaultsMissingGasolineGradeToRegular() {
+        val oldJson = FuelJsonCodec.encode(
+            FuelMathData(
+                vehicles = listOf(vehicle),
+                fuelEntries = listOf(fuelEntry("fuel-1", odometer = 1234.0, gasolineGrade = GasolineGrade.PLUS)),
+            ),
+        ).replace("\"gasolineGrade\":\"plus\",", "")
+
+        val decoded = FuelJsonCodec.decode(oldJson)
+
+        assertEquals(GasolineGrade.REGULAR, decoded.fuelEntries.single().gasolineGrade)
     }
 
     @Test
@@ -738,13 +753,15 @@ class FuelCalculatorTest {
     fun csvExportContainsVehiclesFuelEntriesMaintenanceItemsAndServiceLogs() {
         val item = maintenanceItem(id = "oil", name = "Oil Change")
         val exportData = data(
-            fuelEntries = listOf(fuelEntry("fuel-1", odometer = 1234.0, pricePerUnit = 3.5)),
+            fuelEntries = listOf(fuelEntry("fuel-1", odometer = 1234.0, pricePerUnit = 3.5, gasolineGrade = GasolineGrade.PREMIUM)),
             items = listOf(item),
             serviceLogs = listOf(serviceLog("maint-1", itemId = item.id, notes = "Includes cabin filter")),
         )
 
         val csv = FuelCalculator.buildExportCsv(exportData)
 
+        assertTrue(csv.contains("gasoline_grade"))
+        assertTrue(csv.contains(",premium"))
         assertTrue(csv.contains("vehicle,vehicle-1,2009 Smart Fortwo"))
         assertTrue(csv.contains("fuel_entry,vehicle-1,2009 Smart Fortwo"))
         assertTrue(csv.contains("maintenance_item,vehicle-1,2009 Smart Fortwo"))
@@ -889,6 +906,7 @@ class FuelCalculatorTest {
         isFullTank: Boolean = true,
         entryType: EnergyEntryType = EnergyEntryType.FUEL,
         station: String = "",
+        gasolineGrade: GasolineGrade = GasolineGrade.REGULAR,
     ): FuelEntry =
         FuelEntry(
             id = id,
@@ -900,5 +918,6 @@ class FuelCalculatorTest {
             isFullTank = isFullTank,
             entryType = entryType,
             station = station,
+            gasolineGrade = gasolineGrade,
         )
 }

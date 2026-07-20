@@ -254,6 +254,17 @@ enum class EnergyEntryType(val storageValue: String) {
     }
 }
 
+enum class GasolineGrade(val storageValue: String, val displayLabel: String) {
+    REGULAR("regular", "Regular"),
+    PLUS("plus", "Plus"),
+    PREMIUM("premium", "Premium");
+
+    companion object {
+        fun fromStorage(value: String): GasolineGrade =
+            entries.firstOrNull { it.storageValue == value } ?: REGULAR
+    }
+}
+
 enum class MeterLogSource(val storageValue: String) {
     MANUAL("manual"),
     FUEL_LOG("fuel_log"),
@@ -341,6 +352,7 @@ data class FuelEntry(
     val pricePerUnit: Double,
     val isFullTank: Boolean,
     val entryType: EnergyEntryType = EnergyEntryType.FUEL,
+    val gasolineGrade: GasolineGrade = GasolineGrade.REGULAR,
     val station: String = "",
     val oilMixRatio: String = "",
     val notes: String = "",
