@@ -23,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.compose.setContent
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.OnBackPressedCallback
@@ -160,7 +161,11 @@ class MainActivity : AppCompatActivity() {
             .forEach { summary -> root.addView(buildArchivedVehicleCard(summary)) }
     }
 
-    private fun renderVehicleDetail(vehicleId: String) {
+    private fun renderVehicleDetail(
+        vehicleId: String,
+        initialDestination: VehicleDashboardDestination = VehicleDashboardDestination.OVERVIEW,
+        focusedMaintenanceItemId: String? = null,
+    ) {
         val vehicle = data.vehicles.firstOrNull { it.id == vehicleId }
         if (vehicle == null) {
             selectedVehicleId = null
@@ -170,111 +175,46 @@ class MainActivity : AppCompatActivity() {
 
         selectedVehicleId = vehicleId
         title = vehicle.name
-        val root = createScreenRoot(vehicle.name) { renderMainScreen() }
-        val fuelEntries = FuelCalculator.entriesForVehicle(data.fuelEntries, vehicle.id)
-        val serviceLogs = FuelCalculator.serviceLogsForVehicle(data.maintenanceServiceLogs, vehicle.id)
-        val states = FuelCalculator.calculateMaintenanceStates(vehicle, data)
-        val summary = FuelCalculator.buildVehicleSummary(vehicle, data)
+        currentBackAction = { renderMainScreen() }
+        val dashboardState = VehicleDashboardPresenter.build(vehicle, data)
 
-        root.addActions(*vehicleDetailActions(vehicle))
-
-        root.addView(buildSummaryCard(summary))
-        root.addSectionHeader("Trends")
-        root.addView(
-            buildChartCard(
-                title = "Efficiency",
-                unitLabel = FuelCalculator.efficiencyUnitLabel(vehicle),
-                points = FuelCalculator.buildEfficiencyChart(vehicle, fuelEntries),
-            ),
-        )
-        root.addView(
-            buildChartCard(
-                title = energyCostTitle(vehicle),
-                unitLabel = currencyFormatter.currency?.currencyCode.orEmpty(),
-                points = FuelCalculator.buildCostOverTime(fuelEntries),
-            ),
-        )
-        root.addView(
-            buildChartCard(
-                title = "Maintenance Cost",
-                unitLabel = currencyFormatter.currency?.currencyCode.orEmpty(),
-                points = FuelCalculator.buildMaintenanceCostOverTime(serviceLogs),
-            ),
-        )
-        root.addView(
-            buildChartCard(
-                title = "Total Cost",
-                unitLabel = currencyFormatter.currency?.currencyCode.orEmpty(),
-                points = FuelCalculator.buildTotalCostOverTime(fuelEntries, serviceLogs),
-            ),
-        )
-        root.addView(buildSeasonalCard(vehicle, fuelEntries))
-        summary.smartRecommendation?.let { root.addView(buildRecommendationCard(vehicle, it)) }
-
-        root.addSectionHeader("Overdue")
-        addMaintenanceStateList(
-            root = root,
-            vehicle = vehicle,
-            states = states.filter { it.status == MaintenanceStatus.OVERDUE },
-            emptyMessage = "No overdue maintenance.",
-        )
-
-        root.addSectionHeader("Needs Baseline")
-        addMaintenanceStateList(
-            root = root,
-            vehicle = vehicle,
-            states = states.filter { it.status == MaintenanceStatus.UNKNOWN },
-            emptyMessage = "All active maintenance items have a service baseline.",
-        )
-
-        root.addSectionHeader("Due Soon")
-        addMaintenanceStateList(
-            root = root,
-            vehicle = vehicle,
-            states = states.filter { it.status == MaintenanceStatus.DUE_SOON },
-            emptyMessage = "No maintenance due soon.",
-        )
-
-        root.addSectionHeader("All Maintenance")
-        if (states.isEmpty()) {
-            root.addText("No maintenance items yet.", 16f, Typeface.NORMAL, R.color.text_secondary)
-        } else {
-            states.sortedBy { it.item.name.lowercase() }.forEach { state ->
-                root.addView(buildMaintenanceItemCard(vehicle, state, collapsible = true))
+        setContent {
+            FuelMathComposeTheme {
+                VehicleDashboardScreen(
+                    state = dashboardState,
+                    initialDestination = initialDestination,
+                    initialFocusedMaintenanceItemId = focusedMaintenanceItemId,
+                    onBack = { renderMainScreen() },
+                    onAddFuel = if (AssetRules.usesFuelLogs(vehicle)) {
+                        { showAddFuelEntryDialog(vehicle, EnergyEntryType.FUEL) }
+                    } else {
+                        null
+                    },
+                    onAddCharging = if (AssetRules.usesChargingLogs(vehicle)) {
+                        { showAddFuelEntryDialog(vehicle, EnergyEntryType.CHARGING) }
+                    } else {
+                        null
+                    },
+                    onUpdateMeter = if (AssetRules.supportsMileage(vehicle) || AssetRules.supportsHours(vehicle)) {
+                        { showMeterUpdateDialog(vehicle) }
+                    } else {
+                        null
+                    },
+                    onAddItem = { showMaintenanceItemDialog(vehicle) },
+                    onLogService = { item -> showLogServiceDialog(vehicle, item) },
+                    onEditItem = { item -> showMaintenanceItemDialog(vehicle, item) },
+                    onDisableItem = { item -> confirmDeleteMaintenanceItem(vehicle, item) },
+                    onEnableItem = { item -> enableMaintenanceItem(vehicle, item) },
+                    onEditFuelEntry = { entry -> showAddFuelEntryDialog(vehicle, entry.entryType, entry) },
+                    onDeleteFuelEntry = { entry -> confirmDeleteFuelEntry(vehicle, entry) },
+                    onEditServiceLog = { log -> showLogServiceDialog(vehicle, existingLog = log) },
+                    onDeleteServiceLog = { log -> confirmDeleteMaintenanceServiceLog(vehicle, log) },
+                    onEditMeterLog = { log -> showMeterUpdateDialog(vehicle, log) },
+                    onDeleteMeterLog = { log -> confirmDeleteMeterLog(vehicle, log) },
+                    onEditAsset = { showAssetDialog(vehicle) },
+                    onSettings = { showSettingsDialog() },
+                )
             }
-        }
-
-        root.addSectionHeader(FuelCalculator.energyLogLabel(vehicle))
-        if (fuelEntries.isEmpty()) {
-            root.addText("No ${FuelCalculator.energyLogLabel(vehicle).lowercase(Locale.US)} entries yet.", 16f, Typeface.NORMAL, R.color.text_secondary)
-        } else {
-            val distances = FuelCalculator.calculateEntryDistances(fuelEntries)
-                .associate { it.entry.id to it.distanceFromPrevious }
-            fuelEntries.sortedWith(compareByDescending<FuelEntry> { it.dateTime }.thenByDescending { it.odometer })
-                .forEach { entry ->
-                    root.addView(buildFuelEntryCard(vehicle, entry, distances[entry.id]))
-                }
-        }
-
-        root.addSectionHeader("Service History")
-        if (serviceLogs.isEmpty()) {
-            root.addText("No maintenance service logs yet.", 16f, Typeface.NORMAL, R.color.text_secondary)
-        } else {
-            serviceLogs.sortedWith(compareByDescending<MaintenanceServiceLog> { it.dateTime }.thenByDescending { it.odometer })
-                .forEach { log ->
-                    root.addView(buildServiceLogCard(vehicle, log))
-                }
-        }
-
-        root.addSectionHeader("Meter History")
-        val meterLogs = FuelCalculator.meterLogsForVehicle(data.meterLogs, vehicle.id)
-        if (meterLogs.isEmpty()) {
-            root.addText("No meter updates yet.", 16f, Typeface.NORMAL, R.color.text_secondary)
-        } else {
-            meterLogs.sortedWith(compareByDescending<MeterLog> { it.dateTime }.thenByDescending { it.mileage ?: 0.0 })
-                .forEach { log ->
-                    root.addView(buildMeterLogCard(vehicle, log))
-                }
         }
     }
 
@@ -997,7 +937,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (persistData(updated, message)) {
                     dialog.dismiss()
-                    renderVehicleDetail(vehicle.id)
+                    renderVehicleDetail(vehicle.id, initialDestination = VehicleDashboardDestination.LOGS)
                 }
             }
         }
@@ -1083,7 +1023,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (persistData(data.copy(maintenanceItems = updatedItems), "Maintenance item saved.")) {
                     dialog.dismiss()
-                    renderVehicleDetail(vehicle.id)
+                    renderVehicleDetail(
+                        vehicle.id,
+                        initialDestination = VehicleDashboardDestination.MAINTENANCE,
+                        focusedMaintenanceItemId = item.id,
+                    )
                 }
             }
         }
@@ -1216,7 +1160,11 @@ class MainActivity : AppCompatActivity() {
                 )
                 if (persistData(updated, if (existingLog != null) "Maintenance log updated." else "Maintenance logged.")) {
                     dialog.dismiss()
-                    renderVehicleDetail(vehicle.id)
+                    renderVehicleDetail(
+                        vehicle.id,
+                        initialDestination = VehicleDashboardDestination.MAINTENANCE,
+                        focusedMaintenanceItemId = item.id,
+                    )
                 }
             }
         }
@@ -1325,7 +1273,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 if (persistData(updated, if (existingLog != null) "Meter update edited." else "Meter updated.")) {
                     dialog.dismiss()
-                    renderVehicleDetail(vehicle.id)
+                    renderVehicleDetail(vehicle.id, initialDestination = VehicleDashboardDestination.LOGS)
                 }
             }
         }
@@ -1451,7 +1399,7 @@ class MainActivity : AppCompatActivity() {
                         if (entry.entryType == EnergyEntryType.CHARGING) "Charging entry deleted." else "Fuel entry deleted.",
                     )
                 ) {
-                    renderVehicleDetail(vehicle.id)
+                    renderVehicleDetail(vehicle.id, initialDestination = VehicleDashboardDestination.LOGS)
                 }
             }
             .show()
@@ -1468,7 +1416,7 @@ class MainActivity : AppCompatActivity() {
                         "Maintenance log deleted.",
                     )
                 ) {
-                    renderVehicleDetail(vehicle.id)
+                    renderVehicleDetail(vehicle.id, initialDestination = VehicleDashboardDestination.LOGS)
                 }
             }
             .show()
@@ -1485,7 +1433,7 @@ class MainActivity : AppCompatActivity() {
                         "Meter update deleted.",
                     )
                 ) {
-                    renderVehicleDetail(vehicle.id)
+                    renderVehicleDetail(vehicle.id, initialDestination = VehicleDashboardDestination.LOGS)
                 }
             }
             .show()
@@ -1502,9 +1450,30 @@ class MainActivity : AppCompatActivity() {
                         if (it.id == item.id) it.copy(active = false, updatedAt = LocalDateTime.now()) else it
                     },
                 )
-                if (persistData(updated, "Maintenance item disabled.")) renderVehicleDetail(vehicle.id)
+                if (persistData(updated, "Maintenance item disabled.")) {
+                    renderVehicleDetail(
+                        vehicle.id,
+                        initialDestination = VehicleDashboardDestination.MAINTENANCE,
+                        focusedMaintenanceItemId = item.id,
+                    )
+                }
             }
             .show()
+    }
+
+    private fun enableMaintenanceItem(vehicle: Vehicle, item: MaintenanceItem) {
+        val updated = data.copy(
+            maintenanceItems = data.maintenanceItems.map {
+                if (it.id == item.id) it.copy(active = true, updatedAt = LocalDateTime.now()) else it
+            },
+        )
+        if (persistData(updated, "Maintenance item enabled.")) {
+            renderVehicleDetail(
+                vehicle.id,
+                initialDestination = VehicleDashboardDestination.MAINTENANCE,
+                focusedMaintenanceItemId = item.id,
+            )
+        }
     }
 
     private fun confirmRestore(restoredData: FuelMathData) {
