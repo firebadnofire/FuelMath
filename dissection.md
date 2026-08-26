@@ -16,7 +16,8 @@ The important product properties are:
 
 - Local records are the source of truth. There is no account, server, or cloud synchronization layer.
 - Maintenance history is append-oriented. Completing service creates a `MaintenanceServiceLog`; it does not overwrite the maintenance item.
-- Due status, efficiency, mileage, hours, and cost summaries are derived from records whenever possible.
+- Due status, mileage, hours, and cost summaries are derived from records and saved operating profiles whenever possible.
+- Liquid fuel remains entry-driven, while routine BEV/PHEV electricity can be estimated from distance, a configured efficiency, and an electricity rate. Charging sessions are optional supplemental records.
 - Mileage and hour meters are both first-class. Equipment must not be forced into vehicle-only behavior.
 - Fuel type is separate from asset type. What an asset is does not permanently determine how it is powered.
 - Unknown maintenance is visible and actionable. Missing baseline data is not treated as "good."
@@ -132,7 +133,7 @@ IDs are normally UUID strings. Log-like records also carry `clientGeneratedId`, 
 - `assetType`: category-specific type such as car/truck, trailer, skid loader, generator, or chainsaw.
 - `fuelType`: gasoline, diesel, mixed gas, propane, natural gas, electric, hybrid variants, none, or other.
 
-It also stores applicable capacity and meter baselines, units, archive state, tire-pressure reminders, and per-asset suggestion lists for stations and maintenance notes.
+It also stores applicable capacity and meter baselines, units, archive state, tire-pressure reminders, and per-asset suggestion lists for stations and maintenance notes. Electric-capable mileage assets may additionally store nominal and usable battery capacity, expected efficiency in the asset's distance unit per kWh, and a default electricity price per kWh. Battery capacity improves range estimates but is not required for electric cost-per-distance.
 
 `VehicleType` is a legacy compatibility field. New behavior should generally be based on `assetCategory`, `assetType`, and `fuelType`; preserve `VehicleType` encoding/decoding until an explicit migration removes it.
 
@@ -141,14 +142,14 @@ It also stores applicable capacity and meter baselines, units, archive state, ti
 - `MaintenanceItem` defines a recurring or manually tracked task. It may have mileage, hour, time, or hybrid intervals and may be disabled without deleting its history.
 - `MaintenanceServiceLog` records one completed service event and is the canonical source for last-service mileage, hours, date, and cost.
 - `FuelEntry` is intentionally the shared fuel/charging record. `entryType` distinguishes `FUEL` from `CHARGING`; `fuelAmount` therefore means fuel volume or kWh depending on the entry type.
-- `MeterLog` records a standalone mileage and/or hour update without inventing a fuel or maintenance event.
+- `MeterLog` records a standalone mileage and/or hour update without inventing a fuel or maintenance event. A mileage-bearing PHEV may also store an accumulated `electricDistance` checkpoint alongside its odometer reading.
 - `MaintenanceCategory` is organizational metadata only. It does not determine urgency.
 
 Some historical names remain vehicle- or fuel-oriented (`vehicleId`, `FuelEntry`, `fuelAmount`, `odometer`). Do not create a parallel equipment or charging subsystem merely to improve those names. Evolve the existing shared system and migrate persisted data deliberately.
 
 ### 4.4 Derived types are not persisted
 
-`MaintenanceItemState`, `VehicleSummary`, `EfficiencySegment`, `ChartPoint`, `SeasonalEfficiencyComparison`, and `MaintenanceReminderSnapshot` are calculation outputs. They can be rebuilt from the logs and definitions and must not become a second canonical state store.
+`MaintenanceItemState`, `VehicleSummary`, `ElectricUsageSummary`, `EfficiencySegment`, `ChartPoint`, `SeasonalEfficiencyComparison`, and `MaintenanceReminderSnapshot` are calculation outputs. They can be rebuilt from the logs and profiles and must not become a second canonical state store.
 
 ## 5. Asset-aware behavior
 
@@ -158,6 +159,7 @@ Some historical names remain vehicle- or fuel-oriented (`vehicleId`, `FuelEntry`
 - Does it support or require operating hours?
 - Should fuel logs, charging logs, tank capacity, or battery capacity be visible?
 - Is hour-based efficiency more appropriate than distance efficiency?
+- Does the asset use electricity, can electric distance be inferred from its odometer, or does it require explicit PHEV checkpoints?
 
 These rules are reused by forms, summaries, calculations, and dashboard formatting. If a new asset or fuel type is added, update and test this policy surface before adding isolated UI conditions.
 
@@ -219,12 +221,17 @@ Efficiency deliberately requires reliable segments:
 
 - Distance-based liquid-fuel efficiency uses full-to-full intervals and includes fuel from intervening partial fills. It does not report misleading MPG from a lone or incomplete interval.
 - Metric liquid-fuel efficiency is expressed as liters per 100 km.
-- Electric distance efficiency uses charging entries and kWh.
+- A BEV profile treats the delta between valid mileage checkpoints as electric distance. When the profile is first enabled, the asset form writes an `ELECTRIC_PROFILE_BASELINE` meter record at the current odometer; older mileage history is excluded so pre-profile distance is not retroactively treated as electric use.
+- A PHEV profile uses deltas between paired odometer and accumulated-electric-distance checkpoints. Both meters must be monotonic, and the electric delta cannot exceed the odometer delta. With fewer than two valid checkpoints, the estimate is unavailable rather than assuming every mile was electric.
+- Profile-based electricity is `electric distance / distance-per-kWh`; estimated cost is that kWh value multiplied by the saved electricity rate. Usable battery capacity, falling back to nominal capacity, supports a full-range estimate.
+- Existing charging-entry segments remain available for actual charging detail and the legacy efficiency trend.
 - Hour-oriented equipment can use fuel or energy per hour when reliable hour deltas exist.
+
+Electric accounting has one deterministic no-double-count rule: when a valid distance/profile estimate exists, it supplies electric kWh and cost to operating totals, and any charging logs are shown separately as supplemental actual records. When an estimate is unavailable, valid charging logs are the fallback electric kWh/cost source. The app never adds estimated and logged electricity together. Liquid-fuel cost remains based on actual fuel entries. For a PHEV's checkpoint-window energy-cost-per-distance metric, only fuel entries whose odometers fall within that same checkpoint span are combined with estimated electricity; maintenance and older fuel history are excluded.
 
 Chart builders return plain `ChartPoint` lists for efficiency, energy price/cost, maintenance cost, total cost, and seasonal comparisons. `LineChartView` performs the low-level Canvas rendering; Compose supplies it through `AndroidView`.
 
-CSV export is also built in `FuelCalculator`. A persisted model change may therefore require updates to both JSON compatibility and CSV columns.
+CSV export is also built in `FuelCalculator`. Electric profile columns (`usable_battery_capacity`, `electric_efficiency_distance_per_kwh`, and `electricity_price_per_kwh`) and the meter-log `electric_distance` column are appended without changing existing column meanings. A persisted model change may therefore require updates to both JSON compatibility and CSV columns.
 
 ## 8. UI and navigation
 
@@ -245,9 +252,11 @@ Selecting an active asset calls `renderVehicleDetail`, which uses `setContent` a
 
 The dashboard has three destinations:
 
-- **Overview**: asset identity, most urgent maintenance, key metrics, selectable trends, recent activity, and expandable details.
+- **Overview**: asset identity, most urgent maintenance, key metrics, a compact electric-usage card when applicable, selectable trends, recent activity, and expandable details. The electric card identifies estimated versus charging-log fallback data and shows PHEV EV/engine distance when known.
 - **Maintenance**: summary, all configured items (including disabled items), filtering/grouping, service actions, and baseline prompts.
 - **Logs**: combined or filtered fuel/charging, service, and meter history with edit/delete actions.
+
+For routine electric tracking, configure efficiency/rate (and optionally usable battery capacity) in Add/Edit Asset. A BEV then uses ordinary meter updates, which are its primary overview action. A PHEV's meter dialog additionally accepts the accumulated electric-distance checkpoint alongside the odometer. Charging remains available from the action menu for public charging, wall-kWh, location, and price history; it is not the normal required workflow.
 
 `VehicleDashboardUiModels.kt` is the boundary between domain values and display text. It owns locale-aware dates/currency, units, compact summaries, attention ordering, and mapping raw logs into expandable rows. Keep pure display mapping there when practical; keep actual business calculations in `FuelCalculator`.
 
@@ -303,7 +312,7 @@ Android automatic backup is intentionally disabled. The manifest sets `allowBack
 3. Migrate older schemas and backfill fields from historical records.
 4. Validate referential integrity, uniqueness, required values, numeric ranges, and normalized suggestion lists before accepting restored data.
 
-The current schema version is `CURRENT_SCHEMA_VERSION` in `Models.kt`. The decoder supports historical schemas and rejects unknown future versions before restore. Default maintenance categories are normalized back into decoded data.
+The current schema version is `CURRENT_SCHEMA_VERSION` in `Models.kt` (schema 8 at the time of this update). Schema 8 adds the electric profile fields to `Vehicle` and accumulated electric distance to `MeterLog`. Schemas 1 through 7 decode these fields as absent, so old fuel and charging records remain intact. Current-schema validation rejects non-finite/invalid profile values, usable capacity above nominal capacity, electric checkpoints on inapplicable assets, missing paired odometers, backward checkpoint movement, and electric deltas larger than odometer deltas. Unknown future schemas are still rejected before restore. Default maintenance categories are normalized back into decoded data.
 
 For any persisted field or enum change:
 

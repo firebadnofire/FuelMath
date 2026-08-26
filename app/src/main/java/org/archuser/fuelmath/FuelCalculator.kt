@@ -42,13 +42,17 @@ object FuelCalculator {
         val vehicleMaintenanceItems = maintenanceItemsForVehicle(data.maintenanceItems, vehicle.id)
         val totalFuelCost = if (AssetRules.usesFuelLogs(vehicle)) vehicleFuelEntries.sumEnergyCostSafe { it.totalCost } else 0.0
         val totalChargingCost = if (AssetRules.usesChargingLogs(vehicle)) vehicleChargingEntries.sumEnergyCostSafe { it.totalCost } else 0.0
+        val electricUsage = calculateElectricUsage(vehicle, vehicleEnergyEntries, vehicleMeterLogs)
+        val totalElectricCost = electricUsage?.accountingCost ?: 0.0
+        val totalEnergyCost = totalFuelCost + totalElectricCost
         val totalMaintenanceCost = vehicleServiceLogs.sumMaintenanceCostSafe { it.cost }
-        val totalCost = totalFuelCost + totalChargingCost + totalMaintenanceCost
-        val totalDistance = if (AssetRules.supportsMileage(vehicle)) {
+        val totalCost = totalEnergyCost + totalMaintenanceCost
+        val calculatedTotalDistance = if (AssetRules.supportsMileage(vehicle)) {
             calculateTotalDistance(vehicle, vehicleEnergyEntries, vehicleServiceLogs, vehicleMeterLogs)
         } else {
             null
         }
+        val totalDistance = calculatedTotalDistance
         val totalHours = if (AssetRules.supportsHours(vehicle)) {
             calculateTotalHours(vehicle, vehicleEnergyEntries, vehicleServiceLogs, vehicleMeterLogs)
         } else {
@@ -56,7 +60,14 @@ object FuelCalculator {
         }
         val costPerDistance = totalDistance?.takeIf { it > 0.0 }?.let { totalCost / it }
         val costPerHour = totalHours?.takeIf { it > 0.0 }?.let { totalCost / it }
-        val lastEfficiency = calculateEfficiencySegments(vehicle, vehicleEnergyEntries).lastOrNull()?.value
+        val energyCostPerDistance = electricUsage?.trackedEnergyCostPerDistance
+            ?: totalDistance?.takeIf { it > 0.0 }?.let { totalEnergyCost / it }
+        val lastEfficiency = if (AssetRules.canInferElectricDistanceFromOdometer(vehicle)) {
+            vehicle.electricEfficiencyDistancePerKwh?.takeIf { it.isFinite() && it > 0.0 }
+                ?: calculateEfficiencySegments(vehicle, vehicleEnergyEntries).lastOrNull()?.value
+        } else {
+            calculateEfficiencySegments(vehicle, vehicleEnergyEntries).lastOrNull()?.value
+        }
         val lastFillUpDate = vehicleEnergyEntries.maxByOrNull { it.dateTime }?.dateTime
         val estimatedRange = estimateRemainingRange(vehicle, lastEfficiency)
         val lastOdometer = vehicleEnergyEntries.maxByOrNull { it.odometer }?.odometer
@@ -68,12 +79,15 @@ object FuelCalculator {
             vehicle = vehicle,
             totalFuelCost = totalFuelCost,
             totalChargingCost = totalChargingCost,
+            totalElectricCost = totalElectricCost,
+            totalEnergyCost = totalEnergyCost,
             totalMaintenanceCost = totalMaintenanceCost,
             totalCost = totalCost,
             totalDistance = totalDistance,
             totalHours = totalHours,
             costPerDistance = costPerDistance,
             costPerHour = costPerHour,
+            energyCostPerDistance = energyCostPerDistance,
             lastEfficiency = lastEfficiency,
             lastFillUpDate = lastFillUpDate,
             estimatedRange = estimatedRange,
@@ -90,6 +104,184 @@ object FuelCalculator {
             meterLogCount = vehicleMeterLogs.size,
             maintenanceItemCount = vehicleMaintenanceItems.count { it.active },
             maintenanceServiceLogCount = vehicleServiceLogs.size,
+            electricUsage = electricUsage,
+        )
+    }
+
+    fun calculateElectricUsage(
+        vehicle: Vehicle,
+        fuelEntries: List<FuelEntry>,
+        meterLogs: List<MeterLog>,
+    ): ElectricUsageSummary? {
+        if (!AssetRules.usesElectricity(vehicle)) return null
+
+        val chargingEntries = fuelEntries.filter {
+            it.entryType == EnergyEntryType.CHARGING && it.hasValidFuelInputs()
+        }
+        val actualKwh = chargingEntries.sumOf { it.fuelAmount }
+        val actualCost = chargingEntries.sumEnergyCostSafe { it.totalCost }
+        val distanceWindow = electricDistanceWindow(vehicle, meterLogs)
+        val efficiency = vehicle.electricEfficiencyDistancePerKwh?.takeIf { it.isFinite() && it > 0.0 }
+        val electricityPrice = vehicle.electricityPricePerKwh?.takeIf { it.isFinite() && it >= 0.0 }
+        val electricDistance = distanceWindow?.electricDistance
+        val estimatedKwh = if (electricDistance != null && electricDistance >= 0.0 && efficiency != null) {
+            electricDistance / efficiency
+        } else {
+            null
+        }
+        val estimatedCost = if (estimatedKwh != null && electricityPrice != null) {
+            estimatedKwh * electricityPrice
+        } else {
+            null
+        }
+        val source = when {
+            estimatedKwh != null && estimatedCost != null -> ElectricUsageSource.ESTIMATED_PROFILE
+            chargingEntries.isNotEmpty() -> ElectricUsageSource.ACTUAL_CHARGING_LOGS
+            else -> ElectricUsageSource.UNAVAILABLE
+        }
+        val accountingKwh = when (source) {
+            ElectricUsageSource.ESTIMATED_PROFILE -> estimatedKwh
+            ElectricUsageSource.ACTUAL_CHARGING_LOGS -> actualKwh
+            ElectricUsageSource.UNAVAILABLE -> null
+        }
+        val accountingCost = when (source) {
+            ElectricUsageSource.ESTIMATED_PROFILE -> estimatedCost
+            ElectricUsageSource.ACTUAL_CHARGING_LOGS -> actualCost
+            ElectricUsageSource.UNAVAILABLE -> null
+        }
+        val costPerDistance = if (source == ElectricUsageSource.ESTIMATED_PROFILE && electricDistance != null && electricDistance > 0.0) {
+            accountingCost?.div(electricDistance)
+        } else {
+            null
+        }
+        val trackedLiquidFuelCost = if (source == ElectricUsageSource.ESTIMATED_PROFILE && distanceWindow != null) {
+            fuelEntries
+                .filter {
+                    it.entryType == EnergyEntryType.FUEL &&
+                        it.odometer >= distanceWindow.startMileage &&
+                        it.odometer <= distanceWindow.endMileage
+                }
+                .sumEnergyCostSafe { it.totalCost }
+        } else {
+            null
+        }
+        val trackedEnergyCost = if (source == ElectricUsageSource.ESTIMATED_PROFILE) {
+            accountingCost?.plus(trackedLiquidFuelCost ?: 0.0)
+        } else {
+            null
+        }
+        val trackedEnergyCostPerDistance = distanceWindow?.totalDistance
+            ?.takeIf { it > 0.0 }
+            ?.let { distance -> trackedEnergyCost?.div(distance) }
+        val batteryCapacity = (vehicle.usableBatteryCapacity ?: vehicle.batteryCapacity)
+            ?.takeIf { it.isFinite() && it > 0.0 }
+        val estimatedRange = if (efficiency != null && batteryCapacity != null && !AssetRules.prefersHourEfficiency(vehicle)) {
+            efficiency * batteryCapacity
+        } else {
+            null
+        }
+
+        return ElectricUsageSummary(
+            source = source,
+            trackedTotalDistance = distanceWindow?.totalDistance,
+            electricDistance = electricDistance,
+            nonElectricDistance = distanceWindow?.nonElectricDistance,
+            estimatedKwh = estimatedKwh,
+            estimatedCost = estimatedCost,
+            actualChargingKwh = actualKwh,
+            actualChargingCost = actualCost,
+            accountingKwh = accountingKwh,
+            accountingCost = accountingCost,
+            costPerDistance = costPerDistance,
+            trackedLiquidFuelCost = trackedLiquidFuelCost,
+            trackedEnergyCost = trackedEnergyCost,
+            trackedEnergyCostPerDistance = trackedEnergyCostPerDistance,
+            estimatedRange = estimatedRange,
+        )
+    }
+
+    fun electricDistanceCheckpointError(vehicle: Vehicle, meterLogs: List<MeterLog>): String? {
+        val checkpoints = meterLogs
+            .filter { it.vehicleId == vehicle.id && it.electricDistance != null }
+            .sortedWith(compareBy<MeterLog> { it.dateTime }.thenBy { it.id })
+        if (checkpoints.isEmpty()) return null
+        if (!AssetRules.requiresElectricDistanceCheckpoint(vehicle)) {
+            return "Electric-distance checkpoints are only available for mileage-bearing plug-in hybrids."
+        }
+        if (checkpoints.any { it.mileage == null }) {
+            return "Each electric-distance checkpoint must include an odometer reading."
+        }
+        checkpoints.forEach { checkpoint ->
+            val electricDistance = checkpoint.electricDistance
+            if (electricDistance == null || !electricDistance.isFinite() || electricDistance < 0.0) {
+                return "Electric distance must be a non-negative number."
+            }
+        }
+        checkpoints.zipWithNext().forEach { (previous, current) ->
+            val mileageDelta = requireNotNull(current.mileage) - requireNotNull(previous.mileage)
+            val electricDelta = requireNotNull(current.electricDistance) - requireNotNull(previous.electricDistance)
+            if (mileageDelta < 0.0 || electricDelta < 0.0) {
+                return "Odometer and electric distance must not move backward between checkpoints."
+            }
+            if (electricDelta > mileageDelta + 0.000001) {
+                return "Electric distance gained cannot exceed the odometer distance gained between checkpoints."
+            }
+        }
+        return null
+    }
+
+    private data class ElectricDistanceWindow(
+        val startMileage: Double,
+        val endMileage: Double,
+        val totalDistance: Double,
+        val electricDistance: Double,
+        val nonElectricDistance: Double,
+    )
+
+    private fun electricDistanceWindow(vehicle: Vehicle, meterLogs: List<MeterLog>): ElectricDistanceWindow? {
+        if (!AssetRules.supportsElectricDistanceEstimation(vehicle)) return null
+        if (AssetRules.canInferElectricDistanceFromOdometer(vehicle)) {
+            val baseline = meterLogs
+                .filter { it.vehicleId == vehicle.id && it.source == MeterLogSource.ELECTRIC_PROFILE_BASELINE }
+                .maxWithOrNull(compareBy<MeterLog> { it.dateTime }.thenBy { it.id })
+            val readings = meterLogs
+                .filter {
+                    it.vehicleId == vehicle.id &&
+                        (baseline == null || it.dateTime >= baseline.dateTime)
+                }
+                .mapNotNull { it.mileage?.takeIf { value -> value.isFinite() && value >= 0.0 } }
+            if (readings.size < 2) return null
+            val distance = requireNotNull(readings.maxOrNull()) - requireNotNull(readings.minOrNull())
+            return distance.takeIf { it > 0.0 }?.let {
+                ElectricDistanceWindow(
+                    startMileage = requireNotNull(readings.minOrNull()),
+                    endMileage = requireNotNull(readings.maxOrNull()),
+                    totalDistance = it,
+                    electricDistance = it,
+                    nonElectricDistance = 0.0,
+                )
+            }
+        }
+
+        val checkpoints = meterLogs
+            .filter {
+                it.vehicleId == vehicle.id &&
+                    it.mileage?.let { value -> value.isFinite() && value >= 0.0 } == true &&
+                    it.electricDistance?.let { value -> value.isFinite() && value >= 0.0 } == true
+            }
+            .sortedWith(compareBy<MeterLog> { it.dateTime }.thenBy { it.id })
+        if (checkpoints.size < 2 || electricDistanceCheckpointError(vehicle, checkpoints) != null) return null
+        val first = checkpoints.first()
+        val last = checkpoints.last()
+        val totalDistance = requireNotNull(last.mileage) - requireNotNull(first.mileage)
+        val electricDistance = requireNotNull(last.electricDistance) - requireNotNull(first.electricDistance)
+        if (totalDistance <= 0.0 || electricDistance < 0.0 || electricDistance > totalDistance) return null
+        return ElectricDistanceWindow(
+            startMileage = requireNotNull(first.mileage),
+            endMileage = requireNotNull(last.mileage),
+            totalDistance = totalDistance,
+            electricDistance = electricDistance,
+            nonElectricDistance = totalDistance - electricDistance,
         )
     }
 
@@ -563,6 +755,10 @@ object FuelCalculator {
             "maintenance_cost",
             "notes",
             "gasoline_grade",
+            "usable_battery_capacity",
+            "electric_efficiency_distance_per_kwh",
+            "electricity_price_per_kwh",
+            "electric_distance",
         )
 
         data.vehicles.sortedBy { it.name.lowercase() }.forEach { vehicle ->
@@ -603,6 +799,10 @@ object FuelCalculator {
                 "",
                 "",
                 "",
+                "",
+                vehicle.usableBatteryCapacity?.toStorageString().orEmpty(),
+                vehicle.electricEfficiencyDistancePerKwh?.toStorageString().orEmpty(),
+                vehicle.electricityPricePerKwh?.toStorageString().orEmpty(),
                 "",
             )
         }
@@ -649,6 +849,10 @@ object FuelCalculator {
                     "",
                     entry.notes,
                     entry.gasolineGrade.storageValue,
+                    vehicle?.usableBatteryCapacity?.toStorageString().orEmpty(),
+                    vehicle?.electricEfficiencyDistancePerKwh?.toStorageString().orEmpty(),
+                    vehicle?.electricityPricePerKwh?.toStorageString().orEmpty(),
+                    "",
                 )
             }
 
@@ -694,6 +898,10 @@ object FuelCalculator {
                     "",
                     log.notes,
                     "",
+                    vehicle?.usableBatteryCapacity?.toStorageString().orEmpty(),
+                    vehicle?.electricEfficiencyDistancePerKwh?.toStorageString().orEmpty(),
+                    vehicle?.electricityPricePerKwh?.toStorageString().orEmpty(),
+                    log.electricDistance?.toStorageString().orEmpty(),
                 )
             }
 
@@ -739,6 +947,10 @@ object FuelCalculator {
                     item.intervalTimeDays?.toString().orEmpty(),
                     "",
                     item.notes,
+                    "",
+                    vehicle?.usableBatteryCapacity?.toStorageString().orEmpty(),
+                    vehicle?.electricEfficiencyDistancePerKwh?.toStorageString().orEmpty(),
+                    vehicle?.electricityPricePerKwh?.toStorageString().orEmpty(),
                     "",
                 )
             }
@@ -786,6 +998,10 @@ object FuelCalculator {
                     item?.intervalTimeDays?.toString().orEmpty(),
                     log.cost.toStorageString(),
                     log.notes,
+                    "",
+                    vehicle?.usableBatteryCapacity?.toStorageString().orEmpty(),
+                    vehicle?.electricEfficiencyDistancePerKwh?.toStorageString().orEmpty(),
+                    vehicle?.electricityPricePerKwh?.toStorageString().orEmpty(),
                     "",
                 )
             }

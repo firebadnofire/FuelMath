@@ -524,6 +524,15 @@ class MainActivity : AppCompatActivity() {
         val batteryInput = createInput("Battery capacity", decimalInputType()).apply {
             setText(existing?.batteryCapacity?.let(::formatPlainNumber).orEmpty())
         }
+        val usableBatteryInput = createInput("Usable battery capacity", decimalInputType()).apply {
+            setText(existing?.usableBatteryCapacity?.let(::formatPlainNumber).orEmpty())
+        }
+        val electricEfficiencyInput = createInput("Electric efficiency", decimalInputType()).apply {
+            setText(existing?.electricEfficiencyDistancePerKwh?.let(::formatPlainNumber).orEmpty())
+        }
+        val electricityPriceInput = createInput("Default electricity price", decimalInputType()).apply {
+            setText(existing?.electricityPricePerKwh?.let(::formatPlainNumber).orEmpty())
+        }
         val categories = AssetCategory.entries.toList()
         val initialCategory = existing?.assetCategory ?: AssetCategory.VEHICLE
         var currentAssetTypes = AssetType.forCategory(initialCategory)
@@ -563,7 +572,13 @@ class MainActivity : AppCompatActivity() {
             visibility = if (existing == null) View.VISIBLE else View.GONE
         }
         val tankLayout = labeledView("Tank capacity (${VolumeUnit.GALLONS.displayLabel})", tankInput)
-        val batteryLayout = labeledView("Battery capacity (${EnergyUnit.KILOWATT_HOURS.displayLabel})", batteryInput)
+        val batteryLayout = labeledView("Nominal battery capacity (${EnergyUnit.KILOWATT_HOURS.displayLabel})", batteryInput)
+        val usableBatteryLayout = labeledView("Usable battery capacity (${EnergyUnit.KILOWATT_HOURS.displayLabel})", usableBatteryInput)
+        val electricEfficiencyLayout = labeledView(
+            "Expected electric efficiency (${existing?.distanceUnit?.displayLabel ?: DistanceUnit.MILES.displayLabel}/kWh)",
+            electricEfficiencyInput,
+        )
+        val electricityPriceLayout = labeledView("Default electricity price per kWh", electricityPriceInput)
         val volumeUnitLayout = labeledView("Fuel volume unit", volumeUnit.view)
         val mileageLayout = labeledView("Current mileage", mileageInput)
         val hoursLayout = labeledView("Current hours", hoursInput)
@@ -585,6 +600,9 @@ class MainActivity : AppCompatActivity() {
             addView(rearTireLayout)
             addView(tankLayout)
             addView(batteryLayout)
+            addView(usableBatteryLayout)
+            addView(electricEfficiencyLayout)
+            addView(electricityPriceLayout)
             addView(distanceUnitLayout)
             addView(volumeUnitLayout)
             addView(newCarSwitch)
@@ -618,6 +636,11 @@ class MainActivity : AppCompatActivity() {
             tankLayout.visibility = if (AssetRules.showsTankCapacity(draft)) View.VISIBLE else View.GONE
             volumeUnitLayout.visibility = if (AssetRules.showsTankCapacity(draft)) View.VISIBLE else View.GONE
             batteryLayout.visibility = if (AssetRules.showsBatteryCapacity(draft)) View.VISIBLE else View.GONE
+            val showElectricProfile = AssetRules.supportsElectricDistanceEstimation(draft)
+            usableBatteryLayout.visibility = if (showElectricProfile) View.VISIBLE else View.GONE
+            electricEfficiencyLayout.visibility = if (showElectricProfile) View.VISIBLE else View.GONE
+            electricityPriceLayout.visibility = if (showElectricProfile) View.VISIBLE else View.GONE
+            electricEfficiencyInput.hint = "${distanceUnit.selected().displayLabel} per kWh"
             if (AssetRules.showsTankCapacity(draft)) {
                 tankInput.hint = "Tank capacity"
             }
@@ -653,6 +676,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        (distanceUnit.view as? MaterialButtonToggleGroup)?.addOnButtonCheckedListener { _, _, isChecked ->
+            if (isChecked) updateAssetFields()
         }
         updateAssetFields()
 
@@ -705,6 +731,29 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     null
                 }
+                val supportsElectricProfile = AssetRules.supportsElectricDistanceEstimation(draft)
+                val usableBatteryCapacity = if (supportsElectricProfile) {
+                    val parsed = parseOptionalPositiveDouble(usableBatteryInput, "Usable battery capacity") ?: return@setOnClickListener
+                    parsed.value
+                } else {
+                    null
+                }
+                if (usableBatteryCapacity != null && batteryCapacity != null && usableBatteryCapacity > batteryCapacity) {
+                    showToast("Usable battery capacity cannot exceed nominal battery capacity.")
+                    return@setOnClickListener
+                }
+                val electricEfficiency = if (supportsElectricProfile) {
+                    val parsed = parseOptionalPositiveDouble(electricEfficiencyInput, "Electric efficiency") ?: return@setOnClickListener
+                    parsed.value
+                } else {
+                    null
+                }
+                val electricityPrice = if (supportsElectricProfile) {
+                    val parsed = parseOptionalNonNegativeDouble(electricityPriceInput, "Electricity price") ?: return@setOnClickListener
+                    parsed.value
+                } else {
+                    null
+                }
                 if (name.isBlank()) {
                     showToast("Asset name is required.")
                     return@setOnClickListener
@@ -725,8 +774,13 @@ class MainActivity : AppCompatActivity() {
                     vehicleType = vehicleType,
                     tankCapacity = tankCapacity,
                     batteryCapacity = batteryCapacity,
+                    usableBatteryCapacity = usableBatteryCapacity,
+                    electricEfficiencyDistancePerKwh = electricEfficiency,
+                    electricityPricePerKwh = electricityPrice,
                     recommendedFrontTirePsi = frontTirePsi,
                     recommendedRearTirePsi = rearTirePsi,
+                    stationSuggestions = existing?.stationSuggestions.orEmpty(),
+                    maintenanceNoteSuggestions = existing?.maintenanceNoteSuggestions.orEmpty(),
                     distanceUnit = distanceUnit.selected(),
                     volumeUnit = volumeUnit.selected(),
                     energyUnit = EnergyUnit.KILOWATT_HOURS,
@@ -734,6 +788,13 @@ class MainActivity : AppCompatActivity() {
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now,
                 )
+                val hasStoredElectricCheckpoints = data.meterLogs.any {
+                    it.vehicleId == vehicle.id && it.electricDistance != null
+                }
+                if (hasStoredElectricCheckpoints && !AssetRules.requiresElectricDistanceCheckpoint(vehicle)) {
+                    showToast("Remove this asset's electric-distance checkpoint logs before changing it to a type that does not use them.")
+                    return@setOnClickListener
+                }
                 val seededTemplates = if (existing == null) MaintenanceDefaults.templatesForAsset(vehicle) else emptyList()
                 val seededMaintenanceItems = seededTemplates.map { template -> template.toMaintenanceItem(vehicle.id) }
                 val seededBaselineLogs = if (existing == null && newCarSwitch.isChecked) {
@@ -750,9 +811,29 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     data.vehicles.map { if (it.id == existing.id) vehicle else it }
                 }
+                val profileWasConfigured = existing?.let {
+                    it.electricEfficiencyDistancePerKwh != null && it.electricityPricePerKwh != null
+                } ?: false
+                val needsBevBaseline = AssetRules.canInferElectricDistanceFromOdometer(vehicle) &&
+                    electricEfficiency != null && electricityPrice != null && !profileWasConfigured
+                val electricBaseline = if (needsBevBaseline) {
+                    listOf(
+                        MeterLog(
+                            id = UUID.randomUUID().toString(),
+                            vehicleId = vehicle.id,
+                            dateTime = now,
+                            mileage = currentMileage,
+                            source = MeterLogSource.ELECTRIC_PROFILE_BASELINE,
+                            notes = "Electric usage tracking baseline",
+                        ),
+                    )
+                } else {
+                    emptyList()
+                }
                 if (persistData(
                         data.copy(
                             vehicles = updatedVehicles,
+                            meterLogs = data.meterLogs + electricBaseline,
                             maintenanceItems = data.maintenanceItems + seededMaintenanceItems,
                             maintenanceServiceLogs = data.maintenanceServiceLogs + seededBaselineLogs,
                         ),
@@ -1197,20 +1278,34 @@ class MainActivity : AppCompatActivity() {
         val hoursInput = createInput("Hours", decimalInputType()).apply {
             setText((existingLog?.hours ?: summary.currentHours)?.let(::formatPlainNumber).orEmpty())
         }
+        val latestElectricDistance = FuelCalculator.meterLogsForVehicle(data.meterLogs, vehicle.id)
+            .filter { it.electricDistance != null }
+            .maxByOrNull { it.dateTime }
+            ?.electricDistance
+        val electricDistanceInput = createInput("Accumulated electric distance", decimalInputType()).apply {
+            val startingElectricDistance = if (existingLog != null) existingLog.electricDistance else latestElectricDistance
+            setText(startingElectricDistance?.let(::formatPlainNumber).orEmpty())
+        }
         val notesInput = createInput("Notes", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
             minLines = 2
             setText(existingLog?.notes.orEmpty())
         }
         val mileageLayout = labeledView("Mileage (${FuelCalculator.distanceUnitLabel(vehicle)})", mileageInput)
         val hoursLayout = labeledView("Hours (${FuelCalculator.hourUnitLabel()})", hoursInput)
+        val electricDistanceLayout = labeledView(
+            "Accumulated electric distance (${FuelCalculator.distanceUnitLabel(vehicle)})",
+            electricDistanceInput,
+        )
         mileageLayout.visibility = if (AssetRules.supportsMileage(vehicle)) View.VISIBLE else View.GONE
         hoursLayout.visibility = if (AssetRules.supportsHours(vehicle)) View.VISIBLE else View.GONE
+        electricDistanceLayout.visibility = if (AssetRules.requiresElectricDistanceCheckpoint(vehicle)) View.VISIBLE else View.GONE
 
         val form = dialogForm().apply {
             addView(labeledView("Date (YYYY-MM-DD)", dateInput))
             addView(labeledView("Time (HH:MM)", timeInput))
             addView(mileageLayout)
             addView(hoursLayout)
+            addView(electricDistanceLayout)
             addView(labeledView("Notes", notesInput))
         }
 
@@ -1236,8 +1331,19 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     null
                 }
-                if (mileage == null && hours == null) {
-                    showToast("Enter mileage, hours, or both.")
+                val electricDistance = if (AssetRules.requiresElectricDistanceCheckpoint(vehicle)) {
+                    val parsed = parseOptionalNonNegativeDouble(electricDistanceInput, "Accumulated electric distance")
+                        ?: return@setOnClickListener
+                    parsed.value
+                } else {
+                    null
+                }
+                if (electricDistance != null && mileage == null) {
+                    showToast("An electric-distance checkpoint also requires the odometer value.")
+                    return@setOnClickListener
+                }
+                if (mileage == null && hours == null && electricDistance == null) {
+                    showToast("Enter mileage, hours, electric distance, or a supported combination.")
                     return@setOnClickListener
                 }
 
@@ -1246,6 +1352,7 @@ class MainActivity : AppCompatActivity() {
                         dateTime = dateTime,
                         mileage = mileage,
                         hours = hours,
+                        electricDistance = electricDistance,
                         source = if (hours != null && mileage == null) MeterLogSource.HOUR_METER else MeterLogSource.MANUAL,
                         notes = notesInput.text.toString().trim(),
                         updatedAt = LocalDateTime.now(),
@@ -1257,19 +1364,25 @@ class MainActivity : AppCompatActivity() {
                         dateTime = dateTime,
                         mileage = mileage,
                         hours = hours,
+                        electricDistance = electricDistance,
                         source = if (hours != null && mileage == null) MeterLogSource.HOUR_METER else MeterLogSource.MANUAL,
                         notes = notesInput.text.toString().trim(),
                     )
+                }
+                val updatedMeterLogs = if (existingLog != null) {
+                    data.meterLogs.map { if (it.id == existingLog.id) meterLog else it }
+                } else {
+                    data.meterLogs + meterLog
+                }
+                FuelCalculator.electricDistanceCheckpointError(vehicle, updatedMeterLogs)?.let { error ->
+                    showToast(error)
+                    return@setOnClickListener
                 }
                 val updated = data.copy(
                     vehicles = data.vehicles
                         .updateVehicleMileage(vehicle.id, mileage)
                         .updateVehicleHours(vehicle.id, hours),
-                    meterLogs = if (existingLog != null) {
-                        data.meterLogs.map { if (it.id == existingLog.id) meterLog else it }
-                    } else {
-                        data.meterLogs + meterLog
-                    },
+                    meterLogs = updatedMeterLogs,
                 )
                 if (persistData(updated, if (existingLog != null) "Meter update edited." else "Meter updated.")) {
                     dialog.dismiss()

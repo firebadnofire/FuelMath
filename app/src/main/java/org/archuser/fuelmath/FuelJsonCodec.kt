@@ -43,6 +43,12 @@ object FuelJsonCodec {
             appendComma()
             appendNullableField("batteryCapacity", vehicle.batteryCapacity)
             appendComma()
+            appendNullableField("usableBatteryCapacity", vehicle.usableBatteryCapacity)
+            appendComma()
+            appendNullableField("electricEfficiencyDistancePerKwh", vehicle.electricEfficiencyDistancePerKwh)
+            appendComma()
+            appendNullableField("electricityPricePerKwh", vehicle.electricityPricePerKwh)
+            appendComma()
             appendNullableField("recommendedFrontTirePsi", vehicle.recommendedFrontTirePsi)
             appendComma()
             appendNullableField("recommendedRearTirePsi", vehicle.recommendedRearTirePsi)
@@ -120,6 +126,8 @@ object FuelJsonCodec {
             appendNullableField("mileage", log.mileage)
             appendComma()
             appendNullableField("hours", log.hours)
+            appendComma()
+            appendNullableField("electricDistance", log.electricDistance)
             appendComma()
             appendField("source", log.source.storageValue)
             appendComma()
@@ -215,6 +223,7 @@ object FuelJsonCodec {
             4 -> decodeSchemaV4(root)
             5 -> decodeSchemaV6(root)
             6 -> decodeSchemaV6(root)
+            7 -> decodeSchemaV6(root)
             CURRENT_SCHEMA_VERSION -> decodeSchemaV6(root)
             else -> throw IllegalArgumentException("Unsupported backup schema version: $schemaVersion")
         }
@@ -257,6 +266,9 @@ object FuelJsonCodec {
                 vehicleType = parseVehicleType(item, fuelType, assetCategory, assetType),
                 tankCapacity = item.optionalNumber("tankCapacity") ?: 0.0,
                 batteryCapacity = item.optionalNumber("batteryCapacity"),
+                usableBatteryCapacity = item.optionalNumber("usableBatteryCapacity"),
+                electricEfficiencyDistancePerKwh = item.optionalNumber("electricEfficiencyDistancePerKwh"),
+                electricityPricePerKwh = item.optionalNumber("electricityPricePerKwh"),
                 recommendedFrontTirePsi = item.optionalNumber("recommendedFrontTirePsi"),
                 recommendedRearTirePsi = item.optionalNumber("recommendedRearTirePsi"),
                 stationSuggestions = stationSuggestionsByVehicleId.getValue(vehicleId).orEmpty(),
@@ -590,6 +602,7 @@ object FuelJsonCodec {
                 dateTime = dateTime,
                 mileage = item.optionalNumber("mileage"),
                 hours = item.optionalNumber("hours"),
+                electricDistance = item.optionalNumber("electricDistance"),
                 source = MeterLogSource.fromStorage(item.optionalString("source") ?: MeterLogSource.MANUAL.storageValue),
                 notes = item.optionalString("notes").orEmpty(),
                 clientGeneratedId = item.optionalString("clientGeneratedId") ?: item.requiredString("id"),
@@ -681,6 +694,21 @@ object FuelJsonCodec {
         require(data.vehicles.all { it.currentHours == null || it.currentHours.isFinite() && it.currentHours >= 0.0 }) {
             "Vehicle current hour values cannot be negative"
         }
+        require(data.vehicles.all { vehicle ->
+            val profileAllowed = AssetRules.supportsElectricDistanceEstimation(vehicle)
+            val efficiencyValid = vehicle.electricEfficiencyDistancePerKwh == null ||
+                profileAllowed && vehicle.electricEfficiencyDistancePerKwh.isFinite() && vehicle.electricEfficiencyDistancePerKwh > 0.0
+            val priceValid = vehicle.electricityPricePerKwh == null ||
+                profileAllowed && vehicle.electricityPricePerKwh.isFinite() && vehicle.electricityPricePerKwh >= 0.0
+            val usableCapacityValid = vehicle.usableBatteryCapacity == null ||
+                profileAllowed &&
+                vehicle.usableBatteryCapacity.isFinite() &&
+                vehicle.usableBatteryCapacity > 0.0 &&
+                (vehicle.batteryCapacity == null || vehicle.usableBatteryCapacity <= vehicle.batteryCapacity)
+            efficiencyValid && priceValid && usableCapacityValid
+        }) {
+            "Vehicle electric profiles contain invalid or inapplicable values"
+        }
         require(
             data.vehicles.all {
                 (it.recommendedFrontTirePsi == null || it.recommendedFrontTirePsi.isFinite() && it.recommendedFrontTirePsi > 0.0) &&
@@ -724,9 +752,14 @@ object FuelJsonCodec {
                 log.clientGeneratedId.isNotBlank() &&
                 (log.mileage == null || log.mileage.isFinite() && log.mileage >= 0.0) &&
                 (log.hours == null || log.hours.isFinite() && log.hours >= 0.0) &&
+                (log.electricDistance == null || log.electricDistance.isFinite() && log.electricDistance >= 0.0) &&
                 (log.mileage != null || log.hours != null)
         }) {
             "Meter logs contain invalid numeric values"
+        }
+        data.vehicles.forEach { vehicle ->
+            val validationError = FuelCalculator.electricDistanceCheckpointError(vehicle, data.meterLogs)
+            require(validationError == null) { validationError.orEmpty() }
         }
         require(data.maintenanceItems.all { it.vehicleId in vehicleIds && it.categoryId in categoryIds }) {
             "Backup contains a maintenance item with an unknown vehicle or category"

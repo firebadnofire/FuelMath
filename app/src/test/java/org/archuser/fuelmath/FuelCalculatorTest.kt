@@ -1,6 +1,7 @@
 package org.archuser.fuelmath
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -135,6 +136,258 @@ class FuelCalculatorTest {
         assertEquals(16.0, summary.totalChargingCost, 0.0001)
         assertEquals(5.0, summary.lastEfficiency ?: -1.0, 0.0001)
         assertEquals(375.0, summary.estimatedRange ?: -1.0, 0.0001)
+    }
+
+    @Test
+    fun bevProfileEstimatesElectricUsageAndCostFromMeterDistance() {
+        val ev = vehicle.copy(
+            fuelType = FuelType.ELECTRIC,
+            vehicleType = VehicleType.EV,
+            currentMileage = 120.0,
+            tankCapacity = 0.0,
+            batteryCapacity = 75.0,
+            usableBatteryCapacity = 70.0,
+            electricEfficiencyDistancePerKwh = 4.0,
+            electricityPricePerKwh = 0.18,
+        )
+        val meterLogs = listOf(
+            meterLog("ev-start", mileage = 0.0),
+            meterLog("ev-end", mileage = 120.0, dateTime = LocalDateTime.of(2026, 1, 2, 8, 0)),
+        )
+
+        val summary = FuelCalculator.buildVehicleSummary(
+            ev,
+            FuelMathData(vehicles = listOf(ev), meterLogs = meterLogs),
+            asOfDate,
+        )
+        assertNotNull(summary.electricUsage)
+        val electric = requireNotNull(summary.electricUsage)
+
+        assertEquals(ElectricUsageSource.ESTIMATED_PROFILE, electric.source)
+        assertEquals(120.0, electric.electricDistance ?: -1.0, 0.0001)
+        assertEquals(30.0, electric.estimatedKwh ?: -1.0, 0.0001)
+        assertEquals(5.40, electric.estimatedCost ?: -1.0, 0.0001)
+        assertEquals(0.045, electric.costPerDistance ?: -1.0, 0.0001)
+        assertEquals(280.0, electric.estimatedRange ?: -1.0, 0.0001)
+        assertEquals(5.40, summary.totalElectricCost, 0.0001)
+        assertEquals(5.40, summary.totalEnergyCost, 0.0001)
+    }
+
+    @Test
+    fun bevProfileBaselineExcludesMileageBeforeElectricTrackingWasConfigured() {
+        val ev = vehicle.copy(
+            fuelType = FuelType.ELECTRIC,
+            vehicleType = VehicleType.EV,
+            tankCapacity = 0.0,
+            electricEfficiencyDistancePerKwh = 4.0,
+            electricityPricePerKwh = 0.18,
+        )
+        val meterLogs = listOf(
+            meterLog("old-history", mileage = 1_000.0),
+            meterLog(
+                "profile-baseline",
+                mileage = 10_000.0,
+                dateTime = LocalDateTime.of(2026, 2, 1, 8, 0),
+            ).copy(source = MeterLogSource.ELECTRIC_PROFILE_BASELINE),
+            meterLog(
+                "current",
+                mileage = 10_120.0,
+                dateTime = LocalDateTime.of(2026, 2, 2, 8, 0),
+            ),
+        )
+
+        val electric = requireNotNull(FuelCalculator.calculateElectricUsage(ev, emptyList(), meterLogs))
+
+        assertEquals(ElectricUsageSource.ESTIMATED_PROFILE, electric.source)
+        assertEquals(120.0, electric.electricDistance ?: -1.0, 0.0001)
+        assertEquals(30.0, electric.estimatedKwh ?: -1.0, 0.0001)
+    }
+
+    @Test
+    fun phevProfileUsesExplicitElectricDistanceCheckpoints() {
+        val phev = vehicle.copy(
+            fuelType = FuelType.PLUG_IN_HYBRID_GASOLINE,
+            vehicleType = VehicleType.PLUG_IN_HYBRID,
+            currentMileage = 4_820.0,
+            batteryCapacity = 14.0,
+            usableBatteryCapacity = 13.0,
+            electricEfficiencyDistancePerKwh = 4.1,
+            electricityPricePerKwh = 0.18,
+        )
+        val meterLogs = listOf(
+            meterLog("phev-start", mileage = 4_470.0, electricDistance = 3_650.0),
+            meterLog(
+                "phev-end",
+                mileage = 4_820.0,
+                electricDistance = 3_940.0,
+                dateTime = LocalDateTime.of(2026, 1, 2, 8, 0),
+            ),
+        )
+
+        val electric = requireNotNull(FuelCalculator.calculateElectricUsage(phev, emptyList(), meterLogs))
+        val summary = FuelCalculator.buildVehicleSummary(
+            phev,
+            FuelMathData(
+                vehicles = listOf(phev),
+                fuelEntries = listOf(
+                    fuelEntry("phev-old-fuel", odometer = 4_000.0, fuelAmount = 20.0, pricePerUnit = 5.0).copy(vehicleId = phev.id),
+                    fuelEntry("phev-fuel-a", odometer = 4_470.0, fuelAmount = 10.0, pricePerUnit = 3.0).copy(vehicleId = phev.id),
+                    fuelEntry("phev-fuel-b", odometer = 4_820.0, fuelAmount = 10.0, pricePerUnit = 3.0).copy(vehicleId = phev.id),
+                ),
+                meterLogs = meterLogs,
+            ),
+            asOfDate,
+        )
+        val summaryElectric = requireNotNull(summary.electricUsage)
+
+        assertEquals(ElectricUsageSource.ESTIMATED_PROFILE, electric.source)
+        assertEquals(350.0, electric.trackedTotalDistance ?: -1.0, 0.0001)
+        assertEquals(290.0, electric.electricDistance ?: -1.0, 0.0001)
+        assertEquals(60.0, electric.nonElectricDistance ?: -1.0, 0.0001)
+        assertEquals(70.7317, electric.estimatedKwh ?: -1.0, 0.0001)
+        assertEquals(12.7317, electric.estimatedCost ?: -1.0, 0.0001)
+        assertEquals(172.7317, summary.totalEnergyCost, 0.0001)
+        assertEquals(60.0, summaryElectric.trackedLiquidFuelCost ?: -1.0, 0.0001)
+        assertEquals(72.7317, summaryElectric.trackedEnergyCost ?: -1.0, 0.0001)
+        assertEquals(0.2078, summary.energyCostPerDistance ?: -1.0, 0.0001)
+    }
+
+    @Test
+    fun phevWithoutElectricCheckpointsDoesNotTreatAllMilesAsElectric() {
+        val phev = vehicle.copy(
+            fuelType = FuelType.PLUG_IN_HYBRID_GASOLINE,
+            vehicleType = VehicleType.PLUG_IN_HYBRID,
+            currentMileage = 1_350.0,
+            batteryCapacity = 14.0,
+            electricEfficiencyDistancePerKwh = 4.0,
+            electricityPricePerKwh = 0.18,
+        )
+        val fuelEntries = listOf(
+            fuelEntry("phev-a", odometer = 1_000.0, fuelAmount = 10.0, pricePerUnit = 3.0),
+            fuelEntry("phev-b", odometer = 1_350.0, fuelAmount = 10.0, pricePerUnit = 3.0),
+        )
+
+        val summary = FuelCalculator.buildVehicleSummary(
+            phev,
+            FuelMathData(vehicles = listOf(phev), fuelEntries = fuelEntries),
+            asOfDate,
+        )
+        val electric = requireNotNull(summary.electricUsage)
+
+        assertEquals(ElectricUsageSource.UNAVAILABLE, electric.source)
+        assertNull(electric.electricDistance)
+        assertNull(electric.estimatedKwh)
+        assertEquals(60.0, summary.totalFuelCost, 0.0001)
+        assertEquals(0.0, summary.totalElectricCost, 0.0001)
+    }
+
+    @Test
+    fun phevCheckpointSegmentWithNoElectricMilesProducesKnownZeroEstimate() {
+        val phev = vehicle.copy(
+            fuelType = FuelType.PLUG_IN_HYBRID_GASOLINE,
+            vehicleType = VehicleType.PLUG_IN_HYBRID,
+            batteryCapacity = 14.0,
+            electricEfficiencyDistancePerKwh = 4.0,
+            electricityPricePerKwh = 0.18,
+        )
+        val logs = listOf(
+            meterLog("start", mileage = 1_000.0, electricDistance = 500.0),
+            meterLog(
+                "end",
+                mileage = 1_100.0,
+                electricDistance = 500.0,
+                dateTime = LocalDateTime.of(2026, 1, 2, 8, 0),
+            ),
+        )
+
+        val electric = requireNotNull(FuelCalculator.calculateElectricUsage(phev, emptyList(), logs))
+
+        assertEquals(ElectricUsageSource.ESTIMATED_PROFILE, electric.source)
+        assertEquals(0.0, electric.estimatedKwh ?: -1.0, 0.0001)
+        assertEquals(0.0, electric.estimatedCost ?: -1.0, 0.0001)
+        assertEquals(100.0, electric.nonElectricDistance ?: -1.0, 0.0001)
+    }
+
+    @Test
+    fun estimatedElectricAccountingTakesPrecedenceWithoutDoubleCountingChargingLogs() {
+        val ev = vehicle.copy(
+            fuelType = FuelType.ELECTRIC,
+            vehicleType = VehicleType.EV,
+            currentMileage = 120.0,
+            tankCapacity = 0.0,
+            electricEfficiencyDistancePerKwh = 4.0,
+            electricityPricePerKwh = 0.18,
+        )
+        val chargingEntry = fuelEntry(
+            "actual-charge",
+            odometer = 120.0,
+            fuelAmount = 50.0,
+            pricePerUnit = 0.20,
+            entryType = EnergyEntryType.CHARGING,
+        )
+        val summary = FuelCalculator.buildVehicleSummary(
+            ev,
+            FuelMathData(
+                vehicles = listOf(ev),
+                fuelEntries = listOf(chargingEntry),
+                meterLogs = listOf(
+                    meterLog("ev-start", mileage = 0.0),
+                    meterLog("ev-end", mileage = 120.0, dateTime = LocalDateTime.of(2026, 1, 2, 8, 0)),
+                ),
+            ),
+            asOfDate,
+        )
+        val electric = requireNotNull(summary.electricUsage)
+
+        assertEquals(ElectricUsageSource.ESTIMATED_PROFILE, electric.source)
+        assertEquals(10.0, summary.totalChargingCost, 0.0001)
+        assertEquals(5.40, summary.totalElectricCost, 0.0001)
+        assertEquals(5.40, summary.totalEnergyCost, 0.0001)
+        assertEquals(50.0, electric.actualChargingKwh, 0.0001)
+        assertEquals(10.0, electric.actualChargingCost, 0.0001)
+    }
+
+    @Test
+    fun chargingLogsAreActualFallbackWhenProfileEstimateIsUnavailable() {
+        val ev = vehicle.copy(
+            fuelType = FuelType.ELECTRIC,
+            vehicleType = VehicleType.EV,
+            tankCapacity = 0.0,
+        )
+        val chargingEntry = fuelEntry(
+            "actual-charge",
+            odometer = 120.0,
+            fuelAmount = 30.0,
+            pricePerUnit = 0.18,
+            entryType = EnergyEntryType.CHARGING,
+        )
+
+        val electric = requireNotNull(FuelCalculator.calculateElectricUsage(ev, listOf(chargingEntry), emptyList()))
+
+        assertEquals(ElectricUsageSource.ACTUAL_CHARGING_LOGS, electric.source)
+        assertEquals(30.0, electric.accountingKwh ?: -1.0, 0.0001)
+        assertEquals(5.40, electric.accountingCost ?: -1.0, 0.0001)
+        assertNull(electric.electricDistance)
+    }
+
+    @Test
+    fun electricDistanceCheckpointRejectsImpossiblePhevSegment() {
+        val phev = vehicle.copy(
+            fuelType = FuelType.PLUG_IN_HYBRID_GASOLINE,
+            vehicleType = VehicleType.PLUG_IN_HYBRID,
+            batteryCapacity = 14.0,
+        )
+        val logs = listOf(
+            meterLog("start", mileage = 1_000.0, electricDistance = 700.0),
+            meterLog(
+                "end",
+                mileage = 1_100.0,
+                electricDistance = 850.0,
+                dateTime = LocalDateTime.of(2026, 1, 2, 8, 0),
+            ),
+        )
+
+        assertTrue(FuelCalculator.electricDistanceCheckpointError(phev, logs)?.contains("cannot exceed") == true)
     }
 
     @Test
@@ -622,6 +875,113 @@ class FuelCalculatorTest {
     }
 
     @Test
+    fun jsonRoundTripPreservesElectricProfileAndPhevCheckpoint() {
+        val phev = vehicle.copy(
+            fuelType = FuelType.PLUG_IN_HYBRID_GASOLINE,
+            vehicleType = VehicleType.PLUG_IN_HYBRID,
+            batteryCapacity = 14.0,
+            usableBatteryCapacity = 12.5,
+            electricEfficiencyDistancePerKwh = 3.8,
+            electricityPricePerKwh = 0.21,
+        )
+        val checkpoint = meterLog(
+            id = "phev-checkpoint",
+            mileage = 12_000.0,
+            electricDistance = 4_500.0,
+        ).copy(vehicleId = phev.id)
+
+        val decoded = FuelJsonCodec.decode(
+            FuelJsonCodec.encode(FuelMathData(vehicles = listOf(phev), meterLogs = listOf(checkpoint))),
+        )
+
+        assertEquals(CURRENT_SCHEMA_VERSION, decoded.schemaVersion)
+        assertEquals(12.5, decoded.vehicles.single().usableBatteryCapacity ?: -1.0, 0.0001)
+        assertEquals(3.8, decoded.vehicles.single().electricEfficiencyDistancePerKwh ?: -1.0, 0.0001)
+        assertEquals(0.21, decoded.vehicles.single().electricityPricePerKwh ?: -1.0, 0.0001)
+        assertEquals(4_500.0, decoded.meterLogs.single().electricDistance ?: -1.0, 0.0001)
+    }
+
+    @Test
+    fun jsonMigratesSchemaV7WithoutElectricProfileAndPreservesChargingHistory() {
+        val decoded = FuelJsonCodec.decode(
+            """
+            {
+              "schemaVersion": 7,
+              "vehicles": [
+                {
+                  "id": "ev-1",
+                  "name": "EV",
+                  "tankCapacity": 0,
+                  "batteryCapacity": 75,
+                  "distanceUnit": "mi",
+                  "volumeUnit": "gal",
+                  "vehicleType": "ev",
+                  "fuelType": "electric",
+                  "energyUnit": "kwh"
+                }
+              ],
+              "fuelEntries": [
+                {
+                  "id": "charge-1",
+                  "vehicleId": "ev-1",
+                  "dateTime": "2026-01-01T09:00",
+                  "odometer": 1000,
+                  "fuelAmount": 20,
+                  "pricePerUnit": 0.18,
+                  "isFullTank": false,
+                  "entryType": "charging"
+                }
+              ],
+              "meterLogs": [],
+              "maintenanceCategories": [],
+              "maintenanceItems": [],
+              "maintenanceServiceLogs": []
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals(CURRENT_SCHEMA_VERSION, decoded.schemaVersion)
+        assertNull(decoded.vehicles.single().usableBatteryCapacity)
+        assertNull(decoded.vehicles.single().electricEfficiencyDistancePerKwh)
+        assertNull(decoded.vehicles.single().electricityPricePerKwh)
+        assertEquals(EnergyEntryType.CHARGING, decoded.fuelEntries.single().entryType)
+        assertEquals(20.0, decoded.fuelEntries.single().fuelAmount, 0.0001)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun jsonRejectsMalformedElectricProfile() {
+        val invalid = vehicle.copy(
+            fuelType = FuelType.ELECTRIC,
+            vehicleType = VehicleType.EV,
+            tankCapacity = 0.0,
+            electricEfficiencyDistancePerKwh = -1.0,
+            electricityPricePerKwh = 0.18,
+        )
+
+        FuelJsonCodec.decode(FuelJsonCodec.encode(FuelMathData(vehicles = listOf(invalid))))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun jsonRejectsImpossiblePhevElectricCheckpointSegment() {
+        val phev = vehicle.copy(
+            fuelType = FuelType.PLUG_IN_HYBRID_GASOLINE,
+            vehicleType = VehicleType.PLUG_IN_HYBRID,
+            batteryCapacity = 14.0,
+        )
+        val logs = listOf(
+            meterLog("start", mileage = 1_000.0, electricDistance = 700.0).copy(vehicleId = phev.id),
+            meterLog(
+                "end",
+                mileage = 1_100.0,
+                electricDistance = 850.0,
+                dateTime = LocalDateTime.of(2026, 1, 2, 8, 0),
+            ).copy(vehicleId = phev.id),
+        )
+
+        FuelJsonCodec.decode(FuelJsonCodec.encode(FuelMathData(vehicles = listOf(phev), meterLogs = logs)))
+    }
+
+    @Test
     fun jsonMigratesSchemaV4VehiclesWithoutTirePsiFields() {
         val decoded = FuelJsonCodec.decode(
             """
@@ -766,6 +1126,83 @@ class FuelCalculatorTest {
         assertTrue(csv.contains("fuel_entry,vehicle-1,2009 Smart Fortwo"))
         assertTrue(csv.contains("maintenance_item,vehicle-1,2009 Smart Fortwo"))
         assertTrue(csv.contains("maintenance_service_log,vehicle-1,2009 Smart Fortwo"))
+    }
+
+    @Test
+    fun csvExportAppendsElectricProfileAndCheckpointColumnsConsistently() {
+        val phev = vehicle.copy(
+            fuelType = FuelType.PLUG_IN_HYBRID_GASOLINE,
+            vehicleType = VehicleType.PLUG_IN_HYBRID,
+            batteryCapacity = 14.0,
+            usableBatteryCapacity = 13.0,
+            electricEfficiencyDistancePerKwh = 4.1,
+            electricityPricePerKwh = 0.18,
+        )
+        val checkpoint = meterLog("checkpoint", mileage = 4_820.0, electricDistance = 3_940.0).copy(vehicleId = phev.id)
+
+        val lines = FuelCalculator.buildExportCsv(
+            FuelMathData(vehicles = listOf(phev), meterLogs = listOf(checkpoint)),
+        ).lineSequence().filter { it.isNotBlank() }.toList()
+        val header = lines.first().split(',')
+
+        assertTrue(header.takeLast(4) == listOf(
+            "usable_battery_capacity",
+            "electric_efficiency_distance_per_kwh",
+            "electricity_price_per_kwh",
+            "electric_distance",
+        ))
+        assertTrue(lines.drop(1).all { it.split(',').size == header.size })
+        assertTrue(lines.single { it.startsWith("meter_log,") }.endsWith(",13,4.1,0.18,3940"))
+    }
+
+    @Test
+    fun dashboardPresenterLabelsEstimatedElectricUsageAndSupplementalCharging() {
+        val ev = vehicle.copy(
+            fuelType = FuelType.ELECTRIC,
+            vehicleType = VehicleType.EV,
+            tankCapacity = 0.0,
+            batteryCapacity = 75.0,
+            usableBatteryCapacity = 70.0,
+            electricEfficiencyDistancePerKwh = 4.0,
+            electricityPricePerKwh = 0.18,
+        )
+        val state = VehicleDashboardPresenter.build(
+            ev,
+            FuelMathData(
+                vehicles = listOf(ev),
+                fuelEntries = listOf(
+                    fuelEntry(
+                        "charge",
+                        odometer = 120.0,
+                        fuelAmount = 25.0,
+                        pricePerUnit = 0.20,
+                        entryType = EnergyEntryType.CHARGING,
+                    ).copy(vehicleId = ev.id),
+                ),
+                meterLogs = listOf(
+                    meterLog("start", mileage = 0.0).copy(vehicleId = ev.id),
+                    meterLog("end", mileage = 120.0, dateTime = LocalDateTime.of(2026, 1, 2, 8, 0)).copy(vehicleId = ev.id),
+                ),
+            ),
+            asOfDate,
+            java.util.Locale.US,
+        )
+        val electric = requireNotNull(state.electricUsage)
+
+        assertEquals("Profile estimate", electric.sourceLabel)
+        assertTrue(electric.explanation.contains("not added again"))
+        assertTrue(electric.details.any { it.first == "Estimated electricity" && it.second.endsWith(" kWh") })
+        assertTrue(electric.details.any { it.first == "Actual charging (supplemental)" })
+    }
+
+    @Test
+    fun iceAssetRulesRemainIsolatedFromElectricProfileAndCheckpoints() {
+        val gasoline = vehicle.copy(fuelType = FuelType.GASOLINE, vehicleType = VehicleType.GASOLINE)
+
+        assertFalse(AssetRules.usesElectricity(gasoline))
+        assertFalse(AssetRules.supportsElectricDistanceEstimation(gasoline))
+        assertFalse(AssetRules.canInferElectricDistanceFromOdometer(gasoline))
+        assertFalse(AssetRules.requiresElectricDistanceCheckpoint(gasoline))
     }
 
     @Test
@@ -919,5 +1356,21 @@ class FuelCalculatorTest {
             entryType = entryType,
             station = station,
             gasolineGrade = gasolineGrade,
+        )
+
+    private fun meterLog(
+        id: String,
+        mileage: Double? = null,
+        hours: Double? = null,
+        electricDistance: Double? = null,
+        dateTime: LocalDateTime = LocalDateTime.of(2026, 1, 1, 8, 0),
+    ): MeterLog =
+        MeterLog(
+            id = id,
+            vehicleId = vehicle.id,
+            dateTime = dateTime,
+            mileage = mileage,
+            hours = hours,
+            electricDistance = electricDistance,
         )
 }

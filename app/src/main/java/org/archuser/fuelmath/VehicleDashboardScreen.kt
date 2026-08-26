@@ -295,16 +295,22 @@ private fun OverviewDestination(
         modifier = Modifier.fillMaxSize(),
     ) {
         item {
+            val preferMeter = AssetRules.canInferElectricDistanceFromOdometer(state.vehicle) && onUpdateMeter != null
             VehicleHeaderCard(
                 state = state,
-                onPrimaryAction = onAddFuel ?: onAddCharging ?: onUpdateMeter ?: onAddItem,
+                onPrimaryAction = when {
+                    preferMeter -> requireNotNull(onUpdateMeter)
+                    else -> onAddFuel ?: onAddCharging ?: onUpdateMeter ?: onAddItem
+                },
                 primaryActionLabel = when {
+                    preferMeter -> "Update Meter"
                     onAddFuel != null -> "Add Fuel"
                     onAddCharging != null -> "Add Charging"
                     onUpdateMeter != null -> "Update Meter"
                     else -> "Add Item"
                 },
                 primaryActionIcon = when {
+                    preferMeter -> Icons.Default.Speed
                     onAddFuel != null -> Icons.Default.LocalGasStation
                     onAddCharging != null -> Icons.Default.Add
                     onUpdateMeter != null -> Icons.Default.Speed
@@ -330,6 +336,9 @@ private fun OverviewDestination(
                 },
             )
         }
+        state.electricUsage?.let { electricUsage ->
+            item { ElectricUsageCard(electricUsage) }
+        }
         item { TrendCard(trends = state.trendOptions, seasonalSummary = state.seasonalSummary) }
         item { RecentActivityCard(state.recentActivity, onOpenLogs) }
         item {
@@ -349,6 +358,34 @@ private fun OverviewDestination(
             }
         }
         item { VehicleDetailsCard(state.vehicle) }
+    }
+}
+
+@Composable
+private fun ElectricUsageCard(model: ElectricUsageUiModel) {
+    DashboardCard {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Electric Usage", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            AssistChip(onClick = {}, label = { Text(model.sourceLabel) })
+        }
+        Text(model.explanation, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (model.details.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            model.details.forEach { (label, value) ->
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                ) {
+                    Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(12.dp))
+                    Text(value, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
     }
 }
 

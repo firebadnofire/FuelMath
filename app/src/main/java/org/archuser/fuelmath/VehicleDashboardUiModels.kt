@@ -47,6 +47,12 @@ data class KeyMetricUiModel(
     val action: MetricAction = MetricAction.NONE,
 )
 
+data class ElectricUsageUiModel(
+    val sourceLabel: String,
+    val explanation: String,
+    val details: List<Pair<String, String>>,
+)
+
 data class TrendUiModel(
     val metric: TrendMetric,
     val title: String,
@@ -111,6 +117,7 @@ data class VehicleDashboardUiState(
     val attentionItem: MaintenanceUiModel?,
     val otherAttentionCount: Int,
     val keyMetrics: List<KeyMetricUiModel>,
+    val electricUsage: ElectricUsageUiModel?,
     val trendOptions: List<TrendUiModel>,
     val seasonalSummary: String?,
     val recentActivity: List<RecentActivityUiModel>,
@@ -221,6 +228,7 @@ object VehicleDashboardPresenter {
             attentionItem = attentionItems.firstOrNull(),
             otherAttentionCount = (attentionItems.size - 1).coerceAtLeast(0),
             keyMetrics = keyMetrics(vehicle, summary, formatter),
+            electricUsage = electricUsage(vehicle, summary, formatter),
             trendOptions = trendOptions,
             seasonalSummary = seasonalSummary(vehicle, fuelEntries, formatter),
             recentActivity = recentActivity(vehicle, fuelEntries, serviceLogs, meterLogs, data, formatter),
@@ -459,6 +467,59 @@ object VehicleDashboardPresenter {
             else -> "Up to date"
         }
 
+    private fun electricUsage(
+        vehicle: Vehicle,
+        summary: VehicleSummary,
+        formatter: VehicleDashboardFormatter,
+    ): ElectricUsageUiModel? {
+        val usage = summary.electricUsage ?: return null
+        val sourceLabel = when (usage.source) {
+            ElectricUsageSource.ESTIMATED_PROFILE -> "Profile estimate"
+            ElectricUsageSource.ACTUAL_CHARGING_LOGS -> "Charging-log fallback"
+            ElectricUsageSource.UNAVAILABLE -> "Needs setup"
+        }
+        val explanation = when (usage.source) {
+            ElectricUsageSource.ESTIMATED_PROFILE ->
+                "Operating totals use distance and the saved efficiency/rate profile. Charging logs remain optional actual records and are not added again."
+            ElectricUsageSource.ACTUAL_CHARGING_LOGS ->
+                "No valid distance/profile estimate is available, so operating totals use actual charging logs."
+            ElectricUsageSource.UNAVAILABLE -> if (AssetRules.requiresElectricDistanceCheckpoint(vehicle)) {
+                "Save an efficiency/rate profile and two meter checkpoints containing both odometer and accumulated electric distance."
+            } else {
+                "Save an efficiency/rate profile and two mileage updates to estimate routine electric use."
+            }
+        }
+        val details = buildList {
+            usage.electricDistance?.let { add("Electric distance" to formatter.distance(vehicle, it)) }
+            usage.nonElectricDistance?.let { add("Engine distance" to formatter.distance(vehicle, it)) }
+            usage.accountingKwh?.let {
+                add((if (usage.source == ElectricUsageSource.ESTIMATED_PROFILE) "Estimated electricity" else "Logged electricity") to "${formatter.amount(it, 1)} kWh")
+            }
+            usage.accountingCost?.let {
+                add((if (usage.source == ElectricUsageSource.ESTIMATED_PROFILE) "Estimated electric cost" else "Logged charging cost") to formatter.currency(it))
+            }
+            usage.costPerDistance?.let {
+                add("Electric cost / ${FuelCalculator.distanceUnitLabel(vehicle)}" to formatter.costPerDistance(it))
+            }
+            if (AssetRules.usesFuelLogs(vehicle)) {
+                usage.trackedLiquidFuelCost?.let { add("Tracked liquid fuel cost" to formatter.currency(it)) }
+                usage.trackedEnergyCost?.let { add("Tracked combined energy cost" to formatter.currency(it)) }
+                usage.trackedEnergyCostPerDistance?.let {
+                    add("Energy cost / ${FuelCalculator.distanceUnitLabel(vehicle)}" to formatter.costPerDistance(it))
+                }
+            }
+            vehicle.electricEfficiencyDistancePerKwh?.let {
+                add("Efficiency profile" to "${formatter.amount(it, 1)} ${FuelCalculator.distanceUnitLabel(vehicle)}/kWh")
+            }
+            usage.estimatedRange?.let { add("Estimated full range" to formatter.distance(vehicle, it)) }
+            if (usage.actualChargingKwh > 0.0 || usage.actualChargingCost > 0.0) {
+                val suffix = if (usage.source == ElectricUsageSource.ESTIMATED_PROFILE) " (supplemental)" else ""
+                add("Actual charging$suffix" to "${formatter.amount(usage.actualChargingKwh, 1)} kWh · ${formatter.currency(usage.actualChargingCost)}")
+            }
+        }
+        return ElectricUsageUiModel(sourceLabel, explanation, details)
+    }
+
     private fun maintenanceMetricSupport(summary: VehicleSummary): String? =
         when {
             summary.overdueCount > 0 -> "Open maintenance"
@@ -586,6 +647,7 @@ object VehicleDashboardPresenter {
                 val value = listOfNotNull(
                     formatter.distance(vehicle, log.mileage).takeIf { log.mileage != null },
                     formatter.hours(log.hours).takeIf { log.hours != null },
+                    formatter.distance(vehicle, log.electricDistance).takeIf { log.electricDistance != null }?.let { "EV $it" },
                 ).joinToString(" · ")
                 add(
                     Triple(
@@ -666,11 +728,13 @@ object VehicleDashboardPresenter {
                 val readings = listOfNotNull(
                     formatter.distance(vehicle, log.mileage).takeIf { log.mileage != null },
                     formatter.hours(log.hours).takeIf { log.hours != null },
+                    formatter.distance(vehicle, log.electricDistance).takeIf { log.electricDistance != null }?.let { "EV $it" },
                 )
                 val details = buildList {
                     add("Date" to formatter.dateTime(log.dateTime))
                     if (AssetRules.supportsMileage(vehicle)) add("Mileage" to formatter.distance(vehicle, log.mileage))
                     if (AssetRules.supportsHours(vehicle)) add("Hours" to formatter.hours(log.hours))
+                    if (log.electricDistance != null) add("Accumulated electric distance" to formatter.distance(vehicle, log.electricDistance))
                     add("Source" to formatter.meterSource(log.source))
                     log.notes.takeIf { it.isNotBlank() }?.let { add("Notes" to it) }
                 }
@@ -721,8 +785,8 @@ object VehicleDashboardPresenter {
 
     private fun energyCostTitle(vehicle: Vehicle): String =
         when {
-            AssetRules.usesFuelLogs(vehicle) && AssetRules.usesChargingLogs(vehicle) -> "Energy Cost"
-            AssetRules.usesChargingLogs(vehicle) -> "Charging Cost"
+            AssetRules.usesFuelLogs(vehicle) && AssetRules.usesChargingLogs(vehicle) -> "Logged Energy Cost"
+            AssetRules.usesChargingLogs(vehicle) -> "Logged Charging Cost"
             AssetRules.usesFuelLogs(vehicle) -> "Fuel Cost"
             else -> "Operating Cost"
         }

@@ -4,7 +4,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.UUID
 
-const val CURRENT_SCHEMA_VERSION = 7
+const val CURRENT_SCHEMA_VERSION = 8
 
 enum class DistanceUnit(val storageValue: String, val displayLabel: String) {
     MILES("mi", "mi"),
@@ -272,12 +272,19 @@ enum class MeterLogSource(val storageValue: String) {
     MAINTENANCE_LOG("maintenance_log"),
     IMPORT("import"),
     OBD_FUTURE("obd_future"),
+    ELECTRIC_PROFILE_BASELINE("electric_profile_baseline"),
     HOUR_METER("hour_meter");
 
     companion object {
         fun fromStorage(value: String): MeterLogSource =
             entries.firstOrNull { it.storageValue == value } ?: MANUAL
     }
+}
+
+enum class ElectricUsageSource {
+    ESTIMATED_PROFILE,
+    ACTUAL_CHARGING_LOGS,
+    UNAVAILABLE,
 }
 
 data class Vehicle(
@@ -294,6 +301,9 @@ data class Vehicle(
     val vehicleType: VehicleType = VehicleType.fromAsset(assetCategory, assetType, fuelType),
     val tankCapacity: Double = 0.0,
     val batteryCapacity: Double? = null,
+    val usableBatteryCapacity: Double? = null,
+    val electricEfficiencyDistancePerKwh: Double? = null,
+    val electricityPricePerKwh: Double? = null,
     val recommendedFrontTirePsi: Double? = null,
     val recommendedRearTirePsi: Double? = null,
     val stationSuggestions: List<String> = emptyList(),
@@ -372,6 +382,7 @@ data class MeterLog(
     val dateTime: LocalDateTime,
     val mileage: Double? = null,
     val hours: Double? = null,
+    val electricDistance: Double? = null,
     val source: MeterLogSource = MeterLogSource.MANUAL,
     val notes: String = "",
     val clientGeneratedId: String = id,
@@ -435,16 +446,37 @@ data class SeasonalEfficiencyComparison(
     val overallAverage: Double?,
 )
 
+data class ElectricUsageSummary(
+    val source: ElectricUsageSource,
+    val trackedTotalDistance: Double?,
+    val electricDistance: Double?,
+    val nonElectricDistance: Double?,
+    val estimatedKwh: Double?,
+    val estimatedCost: Double?,
+    val actualChargingKwh: Double,
+    val actualChargingCost: Double,
+    val accountingKwh: Double?,
+    val accountingCost: Double?,
+    val costPerDistance: Double?,
+    val trackedLiquidFuelCost: Double?,
+    val trackedEnergyCost: Double?,
+    val trackedEnergyCostPerDistance: Double?,
+    val estimatedRange: Double?,
+)
+
 data class VehicleSummary(
     val vehicle: Vehicle,
     val totalFuelCost: Double,
     val totalChargingCost: Double,
+    val totalElectricCost: Double,
+    val totalEnergyCost: Double,
     val totalMaintenanceCost: Double,
     val totalCost: Double,
     val totalDistance: Double?,
     val totalHours: Double?,
     val costPerDistance: Double?,
     val costPerHour: Double?,
+    val energyCostPerDistance: Double?,
     val lastEfficiency: Double?,
     val lastFillUpDate: LocalDateTime?,
     val estimatedRange: Double?,
@@ -461,6 +493,7 @@ data class VehicleSummary(
     val meterLogCount: Int,
     val maintenanceItemCount: Int,
     val maintenanceServiceLogCount: Int,
+    val electricUsage: ElectricUsageSummary?,
 )
 
 data class MaintenanceReminderSnapshot(
@@ -520,6 +553,17 @@ object AssetRules {
     fun usesFuelLogs(vehicle: Vehicle): Boolean = vehicle.fuelType.usesFuelLog
 
     fun usesChargingLogs(vehicle: Vehicle): Boolean = vehicle.fuelType.usesChargingLog
+
+    fun usesElectricity(vehicle: Vehicle): Boolean = vehicle.fuelType.usesChargingLog
+
+    fun supportsElectricDistanceEstimation(vehicle: Vehicle): Boolean =
+        usesElectricity(vehicle) && supportsMileage(vehicle)
+
+    fun canInferElectricDistanceFromOdometer(vehicle: Vehicle): Boolean =
+        supportsElectricDistanceEstimation(vehicle) && vehicle.fuelType.isElectricOnly
+
+    fun requiresElectricDistanceCheckpoint(vehicle: Vehicle): Boolean =
+        supportsElectricDistanceEstimation(vehicle) && vehicle.fuelType.isPlugInHybrid
 
     fun showsTankCapacity(vehicle: Vehicle): Boolean = vehicle.fuelType.usesTankCapacity
 
