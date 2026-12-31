@@ -122,31 +122,22 @@ jobs:
             fi
           done
 
-      - name: Decode release keystore
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          temp_dir="${RUNNER_TEMP:-${RUNNER_TMP:-/tmp}}"
-          keystore_path="${temp_dir}/fuelmath-release.keystore"
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
-          chmod 600 "$keystore_path"
-
       - name: Build release APK
         shell: bash
         env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          temp_dir="${RUNNER_TEMP:-${RUNNER_TMP:-/tmp}}"
-          export RELEASE_KEYSTORE_PATH="${temp_dir}/fuelmath-release.keystore"
-          if [ ! -f "$RELEASE_KEYSTORE_PATH" ]; then
-            echo "Release keystore was not decoded at $RELEASE_KEYSTORE_PATH" >&2
-            exit 1
-          fi
+          signing_dir="$(mktemp -d "${RUNNER_TEMP:-${RUNNER_TMP:-/tmp}}/android-signing.XXXXXXXX")"
+          trap 'rm -rf -- "$signing_dir" || echo "warning: could not remove the temporary Android keystore" >&2' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          export RELEASE_KEYSTORE_PATH="$signing_dir/release.keystore"
+          (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RELEASE_KEYSTORE_PATH")
+          unset KEYSTORE_BASE64
           chmod +x ./gradlew
           ./gradlew --no-daemon assembleRelease
 
